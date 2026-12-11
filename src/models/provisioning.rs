@@ -284,7 +284,8 @@ async fn remember(user_id: i64, created: bool) -> laravel::Result<()> {
 }
 
 /// Takes the SCIM user's account out of the organization: an owner hands it to the member with
-/// the highest role first, as laravel-workos does, or stays when nobody else is in it (`None`).
+/// the highest role above plain member, the first to join among equals, or stays when nobody has
+/// one (`None`).
 /// Deletes the account when the provider says to, this organization's SCIM made it, and it's in no
 /// other organization; returns whether it did.
 async fn deprovision<U: Provisionable>(
@@ -309,11 +310,12 @@ async fn deprovision<U: Provisionable>(
                 .position(|known| known == role)
                 .unwrap_or(usize::MAX)
         };
+        let plain = rank(&member());
         let heir = organization
             .members()
             .await?
             .into_iter()
-            .filter(|member| member.user_id != key)
+            .filter(|member| member.user_id != key && rank(&member.role) < plain)
             .min_by_key(|member| (rank(&member.role), member.joined_at));
         let heir = match heir {
             Some(heir) => find::<U>(heir.user_id).await?,
@@ -324,7 +326,7 @@ async fn deprovision<U: Provisionable>(
                 organization = organization.id,
                 user = key,
                 scim_user = %scim.id,
-                "a SCIM user who owns the organization was deprovisioned, and nobody else is in it, so they stay its owner: transfer ownership, or trash the organization"
+                "a SCIM user who owns the organization was deprovisioned, and nobody else in it is an admin, so they stay its owner: transfer ownership, or trash the organization"
             );
             return Ok(None);
         };

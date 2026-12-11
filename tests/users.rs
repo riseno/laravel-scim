@@ -791,6 +791,8 @@ async fn deleting_accounts_deletes_only_those_scim_made_and_owners_hand_over() {
     let made = scim
         .create_user(user_body("new@acme.test", "new@acme.test"))
         .await;
+    scim.create_user(user_body("member@acme.test", "member@acme.test"))
+        .await;
     let admin = scim
         .create_user(user_body("admin@acme.test", "admin@acme.test"))
         .await;
@@ -815,8 +817,8 @@ async fn deleting_accounts_deletes_only_those_scim_made_and_owners_hand_over() {
         .unwrap();
     assert_eq!(deprovisioned["account_deleted"], true);
 
-    // The owner is deprovisioned: the admin takes the organization over, and the owner's
-    // account, which existed before SCIM, is kept.
+    // The owner is deprovisioned: the admin takes the organization over, not the member who joined
+    // first, and the owner's account, which existed before SCIM, is kept.
     scim.patch(
         &format!("/Users/{owner_id}"),
         patch_op(json!([{ "op": "replace", "path": "active", "value": false }])),
@@ -888,6 +890,50 @@ async fn an_owner_alone_in_the_organization_stays_its_owner() {
         .await;
     assert_eq!(organization.owner_id, acme.owner_id);
     assert_eq!(warnings_about(&owner).len(), 2, "warned again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_with_only_plain_members_stays_its_owner() {
+    let cluster = cluster(1).await;
+    let (acme, token) = cluster.tenant("acme").await;
+    let scim = cluster.scim(0, &token);
+    verify_domain(&cluster, &acme, "acme.test").await;
+    let owner = scim
+        .create_user(user_body("owner@acme.test", "owner@acme.test"))
+        .await;
+    scim.create_user(user_body("sam@acme.test", "sam@acme.test"))
+        .await;
+
+    let off = patch_op(json!([{ "op": "replace", "path": "active", "value": false }]));
+    let response = scim.patch(&format!("/Users/{owner}"), off).await;
+    response.assert_status(200);
+    assert_eq!(response.json()["active"], false);
+    let organization: Organization = cluster
+        .run(async || Organization::find_or_fail(acme.id).await.unwrap())
+        .await;
+    assert_eq!(
+        organization.owner_id, acme.owner_id,
+        "a member can't inherit"
+    );
+    let sam = user_with_email(&cluster, "sam@acme.test").await.unwrap();
+    assert_eq!(
+        cluster
+            .run(async || sam.role_in(&organization).await.unwrap())
+            .await,
+        Some(laravel_organization::Role::Member)
+    );
+    assert_eq!(
+        cluster.event_names().await,
+        ["UserProvisioned", "UserProvisioned", "UserUpdated"]
+    );
+    let warned = warnings_about(&owner);
+    assert!(
+        warned
+            .iter()
+            .any(|line| line.contains("nobody else in it is an admin")
+                && line.contains(&format!("organization={}", acme.id))),
+        "{warned:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

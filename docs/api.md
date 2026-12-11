@@ -54,7 +54,7 @@ All `Clone`, `Debug`, `Serialize`, `Deserialize` and `Queueable`; dispatched aft
 | --- | --- | --- |
 | `UserProvisioned` | `organization_id, scim_id, user_id: i64, resource` | A user gains access: created active, reactivated, or given their account once the domain is verified |
 | `UserAccountWithheld` | `organization_id, scim_id, email, resource` | A user is created active, or reactivated, with no account, as their address is off the organization's verified domains |
-| `UserUpdated` | `organization_id, scim_id, user_id: Option<i64>, resource` | Attributes changed, access didn't; an owner alone in the organization kept on `active=false` too |
+| `UserUpdated` | `organization_id, scim_id, user_id: Option<i64>, resource` | Attributes changed, access didn't; an owner kept on `active=false`, with no admin to take over, too |
 | `UserDeprovisioned` | `organization_id, scim_id, user_id: Option<i64>, account_deleted, resource` | `active=false` or `DELETE` |
 | `GroupCreated` | `organization_id, group_id, display_name, external_id` | `POST /Groups` |
 | `GroupUpdated` | `organization_id, group_id, display_name, external_id` | A new `displayName` or `externalId` |

@@ -181,3 +181,7 @@ Dispatched in the request's transaction, so listeners run after commit; `Queueab
   its name; a user stored without an account is a `UserAccountWithheld`; deleting a group or a
   member sends `GroupMembershipChanged` first; `/Me` and `/Bulk` are a `501` and any other path
   under the prefix a SCIM `404`; `/ServiceProviderConfig` has no `documentationUri`.
+- **Only an admin inherits a deprovisioned owner's organization** (0.1.0 step 4b, the owner's
+  answer to dogfood finding D3), or a role ranked above `member`, the first to join among equals.
+  With only plain members left, the owner stays its owner, as one alone in it does, with the same
+  warning: a member the identity provider never made an admin shouldn't get the organization.

@@ -193,10 +193,12 @@ laravel_scim::ScimServiceProvider::<User>::new().delete_deprovisioned_users();
 - Accounts are kept by default. `delete_deprovisioned_users()` deletes one too, through your
   model, when this organization's SCIM made it and it belongs to no other organization; an account
   that existed before SCIM linked it is never deleted.
-- The organization's owner keeps it unless someone else is in it: a deprovisioned owner hands it
-  to the member with the highest role, the first to join among equals, so a plain member when
-  nobody ranks higher, as laravel-workos does, then leaves. An owner alone in it stays its owner: that's a `UserUpdated` whose `resource` has `active: false`, not a `UserDeprovisioned`,
-  and a warning says to transfer ownership or trash the organization.
+- A deprovisioned owner hands the organization to the member with the highest role above
+  `member` in `OrganizationServiceProvider::roles`, as an admin, the first to join among equals,
+  then leaves. A plain member never inherits it: with nobody ranked higher, the owner stays its
+  owner, while the SCIM user is still deactivated or deleted. That's a `UserUpdated` whose
+  `resource` has `active: false`, not a `UserDeprovisioned`, and a warning naming the organization
+  says to transfer ownership or trash it.
 - A deactivated user is still returned by `GET`, as Entra ID requires; a deleted one is a `404`.
 
 ## Groups and roles

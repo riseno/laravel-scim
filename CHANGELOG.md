@@ -33,8 +33,9 @@ provisioning users and groups into laravel-organization's organizations.
   verified domains, and only when no other account has it; otherwise it keeps its address, the
   rest of the update applies, and a warning says why, so one organization's identity provider
   can't rename an account it made to someone else's address.
-- An owner alone in the organization stays its owner when deprovisioned, with a warning that names
-  the SCIM user.
+- A deprovisioned owner hands the organization only to an admin, or a role ranked above `member`,
+  the first to join among equals. With only plain members or nobody else in it, the owner stays
+  its owner, with a warning that names the organization and the SCIM user.
 - Security review: accounts are made only on the organization's verified domains; a user
   elsewhere is stored with no account, answered the same whether or not an account has the
   address, and gets one with the next update once the domain is verified. An existing account is

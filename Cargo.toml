@@ -10,7 +10,6 @@ repository = "https://github.com/riseno/laravel-scim"
 homepage = "https://packages.atomesh.io/packages/laravel-scim"
 keywords = ["laravel", "scim", "provisioning", "okta", "entra"]
 categories = ["web-programming", "authentication"]
-publish = false
 exclude = [".env*", "*.sqlite*"]
 
 [package.metadata.docs.rs]

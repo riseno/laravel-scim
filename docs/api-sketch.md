@@ -1,5 +1,9 @@
 # laravel-scim: API sketch
 
+> **The pre-code design, kept as drafted.** "Changed while building" at the end says what moved
+> up to 0.1.0 (for example `group_role` takes a `Role`, and an account is linked only once
+> verified). [api.md](api.md) and the README describe the API as shipped.
+
 Drafted before the code, as the owner's rule asks; "Changed while building" at the end says what
 moved. The application is the SCIM 2.0 service provider (RFC 7643, RFC 7644): Okta, Microsoft
 Entra ID, Google Workspace, OneLogin or JumpCloud provision users and groups into one

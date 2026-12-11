@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 The first version: a SCIM 2.0 server for Laravel Rust, on the scim_v2 crate's types and grammar,
 provisioning users and groups into laravel-organization's organizations.

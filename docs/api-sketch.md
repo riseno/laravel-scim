@@ -177,3 +177,7 @@ Dispatched in the request's transaction, so listeners run after commit; `Queueab
   review, as laravel-workos findings 3 and 4): a user elsewhere is stored with no account, and an
   existing account whose address nobody verified is a `409`. `email` and `email_verified_at` from
   `scim_columns` are ignored.
+- **The dogfood's fixes** (0.1.0 step 4): `group_role` takes laravel-organization's `Role`, not
+  its name; a user stored without an account is a `UserAccountWithheld`; deleting a group or a
+  member sends `GroupMembershipChanged` first; `/Me` and `/Bulk` are a `501` and any other path
+  under the prefix a SCIM `404`; `/ServiceProviderConfig` has no `documentationUri`.

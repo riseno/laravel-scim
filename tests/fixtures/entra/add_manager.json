@@ -1,0 +1,17 @@
+{
+  "schemas": [
+    "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+  ],
+  "Operations": [
+    {
+      "op": "Add",
+      "path": "manager",
+      "value": [
+        {
+          "$ref": "http://.../scim/Users/00aa00aa-bb11-cc22-dd33-44ee44ee44ee",
+          "value": "00aa00aa-bb11-cc22-dd33-44ee44ee44ee"
+        }
+      ]
+    }
+  ]
+}

@@ -42,3 +42,17 @@ provisioning users and groups into laravel-organization's organizations.
   exactly, accents included, on MySQL too. `email` and `email_verified_at` set in `scim_columns`
   are ignored, so an application's own mapping can't bypass the address rules. A group's members
   are read in time proportional to their number, and a `500` says nothing of its cause.
+- The dogfood test's fixes: Entra ID's manager, sent as the manager's id or as `manager` with a
+  list of one, is the enterprise extension's `{"value": id}`; `/Schemas` resources name the Schema
+  schema; every path under the prefix answers a SCIM error, whatever the client accepts, without
+  the application's web pages or session, and `/Me` and `/Bulk` are a `501`.
+- `UserAccountWithheld` for a user stored without an account, with the address they'd have;
+  `UserProvisioned` follows once a change gives them one. Deleting a group, or a member, sends
+  `GroupMembershipChanged` with who left, and a member's groups get a new version.
+- `group_role` takes laravel-organization's `Role` (`Role::Admin`, `Role::custom("billing")`), and
+  a mapping to the owner fails the boot with its own message.
+- A `401` tells the identity provider's administrator to ask the application's administrators for
+  the current token, and the log has `scim:token --rotate`; a `429` names the limit and when to
+  retry; an unknown resource type or schema lists those there are; `/ServiceProviderConfig` has no
+  `documentationUri`, which is the application's to give; `scim:token --help` prints its examples
+  a line each.

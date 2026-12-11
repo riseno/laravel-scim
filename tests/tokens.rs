@@ -243,6 +243,35 @@ async fn suspended_and_trashed_organizations_are_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_token_tells_the_identity_providers_admin_whom_to_ask() {
+    let cluster = cluster(1).await;
+    let refused = cluster.scim(0, "scim_stale").get("/Users").await;
+    assert_scim_error(
+        &refused,
+        401,
+        None,
+        "ask the application's administrators for the organization's current SCIM token",
+    );
+    assert!(!refused.text().contains("laravel"), "{}", refused.text());
+    // The developer's next step goes to the log.
+    assert!(!common::warnings_about("laravel scim:token <organization> --rotate").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_command_explains_itself_on_its_own_lines() {
+    let cluster = cluster(1).await;
+    let help = cluster.app().command("scim:token --help").await;
+    help.assert_successful();
+    let text = help.output();
+    assert!(!text.contains("```"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.trim() == "laravel scim:token acme --revoke"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_organization_has_its_rate_limit() {
     let cluster = cluster_with_env(1, |_| provider(), &[("SCIM_RATE_LIMIT", "3")]).await;
     let (_, acme) = cluster.tenant("acme").await;
@@ -255,8 +284,16 @@ async fn each_organization_has_its_rate_limit() {
             .assert_status(200);
     }
     let limited = cluster.scim(0, &acme).get("/Users").await;
-    assert_scim_error(&limited, 429, None, "");
-    limited.assert_header_present("retry-after");
+    let wait = limited
+        .header("retry-after")
+        .expect("a Retry-After")
+        .to_owned();
+    assert_scim_error(
+        &limited,
+        429,
+        None,
+        &format!("3 requests a minute for this organization: retry in {wait} second"),
+    );
     cluster
         .scim(0, &globex)
         .get("/Users")
@@ -271,11 +308,16 @@ async fn each_organization_has_its_rate_limit() {
             .await
             .assert_status(401);
     }
+    let refused = cluster.scim(0, "scim_guess").get("/Users").await;
+    let wait = refused
+        .header("retry-after")
+        .expect("a Retry-After")
+        .to_owned();
     assert_scim_error(
-        &cluster.scim(0, "scim_guess").get("/Users").await,
+        &refused,
         429,
         None,
-        "",
+        &format!("30 requests a minute with a wrong token: retry in {wait} second"),
     );
     cluster
         .scim(0, &globex)

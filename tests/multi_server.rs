@@ -1,7 +1,8 @@
 //! Several servers on one database, each request at the same moment on another: two membership
 //! PATCHes to one group both land, two PATCHes with one `If-Match` let exactly one through, two
 //! PATCHes of one user's attributes keep both, two creates of one `userName` make one user, two
-//! users given one address leave it to one account, and two token rotations keep both new tokens.
+//! users given one address leave it to one account, two token rotations keep both new tokens, and
+//! a member deleted on one server while another removes them from their group leaves it once.
 
 mod common;
 
@@ -60,6 +61,47 @@ async fn two_membership_patches_to_one_group_on_two_servers_both_land() {
         .filter(|name| name == "GroupMembershipChanged")
         .count();
     assert_eq!(changes, ROUNDS * 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_member_deleted_on_one_server_and_removed_on_another_leaves_once() {
+    let cluster = cluster(2).await;
+    let (_, token) = cluster.tenant("acme").await;
+    let ids = users(&cluster, &token, "member", ROUNDS).await;
+    let members: Vec<Value> = ids.iter().map(|id| json!({ "value": id })).collect();
+    let group = cluster
+        .scim(0, &token)
+        .create_group(json!({ "displayName": "Admins", "members": members }))
+        .await;
+    let path = format!("/Groups/{group}");
+    let (first, second) = (cluster.scim(0, &token), cluster.scim(1, &token));
+
+    for id in &ids {
+        let removal =
+            patch_op(json!([{ "op": "remove", "path": format!("members[value eq \"{id}\"]") }]));
+        let user = format!("/Users/{id}");
+        let (a, b) = tokio::join!(first.delete(&user), second.patch(&path, removal));
+        a.assert_status(204);
+        b.assert_status(204);
+    }
+    let group = first.get(&path).await.json();
+    assert_eq!(group["members"], json!([]));
+    assert_eq!(group["meta"]["version"], format!("W/\"{}\"", ROUNDS + 1));
+    let events = cluster.events().await;
+    for id in &ids {
+        let left = events
+            .iter()
+            .filter(|(name, event)| {
+                name == "GroupMembershipChanged"
+                    && event["removed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|member| member["scim_id"] == *id)
+            })
+            .count();
+        assert_eq!(left, 1, "{id}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

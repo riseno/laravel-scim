@@ -3,7 +3,7 @@
 //! sent"), and the way custom extensions survive. scim_v2 checks it against the schema.
 
 use scim_v2::models::user::User;
-use scim_v2::{Context, Validate};
+use scim_v2::{Context, Validate, schema_urns};
 use serde_json::{Map, Value, json};
 
 use crate::Error;
@@ -29,8 +29,28 @@ pub(crate) fn from_body(kind: Kind, body: Value) -> Result<Map<String, Value>, E
 }
 
 /// `active` and every `primary` as booleans, which Entra ID sends as text without its
-/// `aadOptscim062020` flag.
+/// `aadOptscim062020` flag, and the enterprise `manager` as RFC 7643 §4.3's `{"value": id}`,
+/// which Entra ID sends as the id, or as a list of one.
 pub(crate) fn normalized(mut attributes: Map<String, Value>) -> Map<String, Value> {
+    if let Some((_, Value::Object(extension))) = attributes
+        .iter_mut()
+        .find(|(key, _)| key.eq_ignore_ascii_case(schema_urns::ENTERPRISE_USER))
+        && let Some(key) = extension
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case("manager"))
+            .cloned()
+    {
+        let mut manager = extension.remove(&key);
+        if let Some(Value::Array(items)) = manager {
+            manager = items.into_iter().next();
+        }
+        if let Some(Value::String(id)) = manager {
+            manager = Some(json!({ "value": id }));
+        }
+        if let Some(manager) = manager {
+            extension.insert(key, manager);
+        }
+    }
     if let Some(active) = attributes.get_mut("active")
         && let Some(value) = boolean(active)
     {

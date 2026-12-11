@@ -8,14 +8,14 @@ use crate::{ScimConfig, ScimToken};
 
 /// Issue an organization's SCIM token, which is shown once, or rotate or revoke it.
 ///
-/// ```shell
-/// laravel scim:token acme                               # the first token
-/// laravel scim:token acme --rotate                      # a new one; the old one works an hour
-/// laravel scim:token acme --rotate --keep-old-for=10m   # or 0 to stop it at once
-/// laravel scim:token acme --revoke
-/// ```
+/// Examples:
+///
+///   laravel scim:token acme                               # the first token
+///   laravel scim:token acme --rotate                      # a new one; the old one works an hour
+///   laravel scim:token acme --rotate --keep-old-for=10m   # or 0 to stop it at once
+///   laravel scim:token acme --revoke
 #[derive(clap::Parser)]
-#[command(name = "scim:token")]
+#[command(name = "scim:token", verbatim_doc_comment)]
 pub(crate) struct Token {
     /// The organization's slug.
     organization: String,

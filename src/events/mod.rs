@@ -11,6 +11,8 @@ use laravel::queue::Queueable;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{ScimGroup, ScimUser};
+
 /// The events a write dispatches once its transaction has committed. A listener that fails is
 /// reported rather than failing the request: the change is made, and the identity provider
 /// would only send it again.
@@ -54,6 +56,32 @@ pub struct UserProvisioned {
     pub scim_id: String,
     /// Their account's key.
     pub user_id: i64,
+    /// The SCIM User resource, as `GET /Users/{id}` returns it.
+    pub resource: Value,
+}
+
+/// A SCIM user was provisioned, or reactivated, without an account: their address is off the
+/// organization's verified domains (or, on MySQL, one its collation can't tell from another
+/// account's), so the package neither makes one nor links one. The application may invite them
+/// another way. Once the organization verifies the domain, the user's next change makes or links
+/// the account, and [`UserProvisioned`] follows.
+///
+/// ```no_run
+/// use laravel::event::{Event, listener};
+///
+/// #[listener(queued)]
+/// pub async fn invite(event: Event<laravel_scim::UserAccountWithheld>) {
+///     tracing::info!(email = event.email, organization = event.organization_id, "no account yet");
+/// }
+/// ```
+#[derive(Debug, Clone, Event, Queueable, Serialize, Deserialize)]
+pub struct UserAccountWithheld {
+    /// The organization whose identity provider provisioned them.
+    pub organization_id: i64,
+    /// Their SCIM id.
+    pub scim_id: String,
+    /// The address an account would have, in lower case.
+    pub email: String,
     /// The SCIM User resource, as `GET /Users/{id}` returns it.
     pub resource: Value,
 }
@@ -171,8 +199,9 @@ pub struct GroupDeleted {
     pub external_id: Option<String>,
 }
 
-/// Members joined or left a group. A request that changes nothing, as adding a member twice,
-/// dispatches none.
+/// Members joined or left a group: by a change of its members, or because it, or a member, was
+/// deleted, before its [`GroupDeleted`] or their [`UserDeprovisioned`]. A request that changes
+/// nothing, as adding a member twice, dispatches none.
 ///
 /// ```no_run
 /// use laravel::event::{Event, listener};
@@ -194,6 +223,27 @@ pub struct GroupMembershipChanged {
     pub added: Vec<GroupMember>,
     /// Who left.
     pub removed: Vec<GroupMember>,
+}
+
+impl GroupMembershipChanged {
+    pub(crate) fn of(group: &ScimGroup, added: &[&ScimUser], removed: &[&ScimUser]) -> Self {
+        let members = |users: &[&ScimUser]| {
+            users
+                .iter()
+                .map(|user| GroupMember {
+                    scim_id: user.id.to_string(),
+                    user_id: user.user_id,
+                })
+                .collect()
+        };
+        Self {
+            organization_id: group.organization_id,
+            group_id: group.id.to_string(),
+            display_name: group.display_name.clone(),
+            added: members(added),
+            removed: members(removed),
+        }
+    }
 }
 
 /// A member of a group, in a [`GroupMembershipChanged`].

@@ -13,7 +13,7 @@ in between: your application is the SCIM service provider.
 # #[laravel::model::model] #[derive(laravel::auth::Authenticatable)] pub struct User { pub id: i64, pub name: String, pub email: String, pub department: Option<String>, #[serde(skip)] pub password: Option<laravel::hash::PasswordHash>, #[serde(skip)] pub remember_token: Option<laravel::auth::RememberToken> }
 # impl laravel_organization::HasOrganizations for User {}
 // Setup, in src/app.rs, after laravel-organization's provider:
-//   providers.add(ScimServiceProvider::<User>::new().group_role("Admins", "admin"));
+//   providers.add(ScimServiceProvider::<User>::new().group_role("Admins", Role::Admin));
 impl Provisionable for User {                    // an empty impl works: email, name, ..
     fn scim_columns(user: &ScimUser, columns: Values) -> Values {
         columns.set("department", user.enterprise().department.into_option())
@@ -32,8 +32,8 @@ let groups = acme.execute(|| ScimGroup::scoped().get()).await?;   // what the Id
 
 #[listener(queued)]
 pub async fn offboard(event: Event<laravel_scim::UserDeprovisioned>) { /* sign them out .. */ }
-// Also UserProvisioned, UserUpdated, GroupCreated, GroupUpdated, GroupDeleted,
-// GroupMembershipChanged.
+// Also UserProvisioned, UserAccountWithheld, UserUpdated, GroupCreated, GroupUpdated,
+// GroupDeleted, GroupMembershipChanged.
 ```
 
 [`docs/api.md`](docs/api.md) lists every endpoint, attribute, setting, event and error.
@@ -83,7 +83,7 @@ laravel scim:token acme
 - The provider adds the endpoints under `SCIM_PREFIX` (`/scim/v2`), outside the `web` and `api`
   groups, each behind `AuthenticateScim`; the tables `scim_tokens`, `scim_users`, `scim_groups`,
   `scim_group_members` and `scim_accounts`; `scim:token`; and SCIM error bodies for every error
-  under the prefix.
+  under the prefix, an unknown path's too, whatever the client accepts, without a session.
 - Accounts the identity provider makes have no password, so the `users` table's `password` must
   be nullable, or [`scim_columns`](#users-and-accounts) must set one.
 
@@ -102,7 +102,8 @@ Each organization connects its own identity provider with two values: the base U
 | JumpCloud | An application's **Identity Management**: Base URL and Token Key |
 
 Entra ID's PATCH requests work with or without its `aadOptscim062020` flag: both shapes, its
-`"True"` and `"False"`, and `emails[type eq "work"].value` filters are handled.
+`"True"` and `"False"`, `emails[type eq "work"].value` filters, and its manager, sent as the
+manager's id or a list of one, are handled.
 
 **Tokens.** One per organization, kept as its SHA-256:
 
@@ -140,8 +141,9 @@ your `User`, which is a member of the token's organization while the SCIM user i
   laravel-workos decides: there a new address makes a new account, verified. A user with an
   address elsewhere is stored with no account (`user_id` is `None`) and a warning, the same way
   whether or not an account has the address, so one customer's identity provider can neither make
-  an account for someone else's address nor learn whether one exists. Once the organization
-  verifies the domain, the user's next update makes or links the account.
+  an account for someone else's address nor learn whether one exists. `UserAccountWithheld` tells
+  the application, which may invite them another way. Once the organization verifies the domain,
+  the user's next update makes or links the account, and `UserProvisioned` follows.
 - **Linking an existing account:** only when its owner verified its address
   (`HasOrganizations::email_verified`, `email_verified_at` by default), as someone may have signed
   up with an address that isn't theirs; otherwise `POST /Users` is a `409` that says so. An account
@@ -192,8 +194,9 @@ laravel_scim::ScimServiceProvider::<User>::new().delete_deprovisioned_users();
   model, when this organization's SCIM made it and it belongs to no other organization; an account
   that existed before SCIM linked it is never deleted.
 - The organization's owner keeps it unless someone else is in it: a deprovisioned owner hands it
-  to the member with the highest role, as laravel-workos does, then leaves. An owner alone in it
-  stays its owner, and a warning says to transfer ownership or trash the organization.
+  to the member with the highest role, the first to join among equals, so a plain member when
+  nobody ranks higher, as laravel-workos does, then leaves. An owner alone in it stays its owner: that's a `UserUpdated` whose `resource` has `active: false`, not a `UserDeprovisioned`,
+  and a warning says to transfer ownership or trash the organization.
 - A deactivated user is still returned by `GET`, as Entra ID requires; a deleted one is a `404`.
 
 ## Groups and roles
@@ -205,16 +208,20 @@ laravel-workos's vocabulary:
 # #[laravel::model::model] pub struct User { pub id: i64, pub email: String }
 # impl laravel_organization::HasOrganizations for User {}
 # impl laravel_scim::Provisionable for User {}
+use laravel_organization::Role;
+
+const BILLING: Role = Role::custom("billing");
+
 laravel_scim::ScimServiceProvider::<User>::new()
-    .group_role("Admins", "admin")      // the first mapping that names a user's group decides
-    .group_role("Billing", "billing");  // a user in none is a `member`
+    .group_role("Admins", Role::Admin)  // the first mapping that names a user's group decides
+    .group_role("Billing", BILLING);    // a user in none is a `member`
 ```
 
 - With mappings, the groups decide members' roles, as they join and leave groups, groups are
   renamed or deleted; names compare without case. Without any, members join as `member` and their
   roles are yours to change.
-- A mapping must name one of laravel-organization's roles, and not `owner`, or the application
-  doesn't boot. The owner keeps ownership whatever their groups.
+- A mapping must name a role `OrganizationServiceProvider::roles` lists, and not the owner, or the
+  application doesn't boot. The owner keeps ownership whatever their groups.
 - Adding a member twice, or removing one who isn't in the group, changes nothing, version
   included. A group's members are users of the same organization; nested groups are refused.
 
@@ -269,11 +276,12 @@ pub async fn members(event: Event<GroupMembershipChanged>) {
 
 | Event | When |
 | --- | --- |
-| `UserProvisioned` | A user gains access: created active, or reactivated |
+| `UserProvisioned` | A user gains access: created active, or reactivated, or given their account |
+| `UserAccountWithheld` | A user is created active, or reactivated, without an account, as their address is off the verified domains: `email` |
 | `UserUpdated` | A user's attributes change, and their access doesn't |
 | `UserDeprovisioned` | `active=false` or `DELETE`, with `account_deleted` |
 | `GroupCreated`, `GroupUpdated`, `GroupDeleted` | The group itself, renamed or with a new `externalId` for an update |
-| `GroupMembershipChanged` | Members joined or left: `added` and `removed`, each with their SCIM id and account |
+| `GroupMembershipChanged` | Members joined or left: `added` and `removed`, each with their SCIM id and account; deleting a group, or a member, sends it first |
 
 - They carry plain data, so a queued listener has what it needs after a user or group is deleted,
   and needs no organization to be current.
@@ -286,13 +294,13 @@ pub async fn members(event: Event<GroupMembershipChanged>) {
 
 | | |
 | --- | --- |
-| Endpoints | `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; no `/Bulk` (advertised `bulk.supported=false`), `/Me` or `/.search` |
+| Endpoints | `/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas`, `/Users` and `/Groups` with `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; `/Bulk` (advertised `bulk.supported=false`) and `/Me` are a `501`; no `/.search` |
 | Filters | `eq ne co sw ew pr gt ge lt le`, `and or not`, on `id`, `userName`, `externalId`, `emails` (`emails[type eq "work"].value`), `active` and `meta` dates; groups on `displayName` and `members` |
 | Pages | `startIndex`, `count` up to `SCIM_MAX_RESULTS`, `sortBy` and `sortOrder` |
 | Attributes | `attributes` and `excludedAttributes`, as Entra ID's `excludedAttributes=members` |
 | Versions | `ETag` and `meta.version` as `W/"n"`; `If-Match` on writes (`412`), `If-None-Match` on reads (`304`) |
 | PATCH | RFC 7644 §3.5.2 with and without paths, value filters, extensions, Entra ID's and Okta's shapes |
-| Errors | RFC 7644 §3.12 bodies with `scimType`, for the framework's errors too (`404`, `413`, `429`, `500`) |
+| Errors | RFC 7644 §3.12 bodies with `scimType`, for the framework's errors too (`405`, `413`, `500`), and any other path's `404` |
 
 `PATCH /Users` answers `200` with the user, `PATCH /Groups` `204`, as Entra ID asks. Every
 response is `application/scim+json`.
@@ -320,8 +328,8 @@ PostgreSQL and MySQL.
   in one request, are each read once.
 - **Tenancy:** `AuthenticateScim` runs each request with the token's organization current, and
   every query of the package's tables goes through laravel-organization's scoping, whose guard
-  refuses one that forgets the organization. Another organization's id is a `404`, in a URL, a
-  filter or a group's members.
+  refuses one that forgets the organization. Another organization's id is a `404` in a URL, matches
+  nothing in a filter, and is a `400 invalidValue` as a group's member.
 - **Rate limits:** `SCIM_RATE_LIMIT` requests a minute per organization, and 30 wrong tokens a
   minute per address, in the default cache store: give servers a shared one, as `database` or
   `redis`. A wrong token never holds up a right one from the same address, as identity providers
@@ -357,6 +365,38 @@ app.post("/scim/v2/Users")
 # Ok(()) }
 ```
 
+**Across servers.** `#[laravel::test]` runs each test in a transaction, which would hide one
+instance's writes from another, so build two instances of the application on a database of their
+own, as `#[tokio::test]`, migrate it, and send both a request at once:
+
+```rust,no_run
+# mod app { pub fn configure() -> laravel::foundation::ApplicationBuilder { laravel::Application::configure() } }
+# async fn example(token: &str, group: &str, dana: &str, sam: &str) -> laravel::Result<()> {
+use laravel::testing::prelude::*;
+
+let servers = [(), ()].map(|_| {
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", "postgres://localhost/app_servers")
+        .create()
+});
+servers[0].command("migrate:fresh --force").await.assert_successful();
+// .. an organization and its token, a group, and two users ..
+let add = |server: usize, member: &str| {
+    let patch = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [{ "op": "add", "path": "members", "value": [{ "value": member }] }] });
+    servers[server]
+        .patch(format!("/scim/v2/Groups/{group}"))
+        .token(token)
+        .header("content-type", "application/scim+json")
+        .body(patch.to_string())
+};
+let (one, two) = tokio::join!(add(0, dana), add(1, sam));
+one.assert_status(204);
+two.assert_status(204);
+# Ok(()) }
+```
+
 The package's own tests replay RFC 7644's examples and the requests Okta's and Entra ID's
 documentation shows, in `tests/fixtures`. `cargo test` runs them on SQLite;
 `TEST_DATABASE_URL=postgres://..` or `mysql://..` with the `laravel/database-postgres` or
@@ -389,7 +429,8 @@ Check the users, members, roles and events on your side after each step.
 - **Writes take turns per organization**: a first import of many users at once is as fast as one
   write after another, within the rate limit.
 - **Users off the organization's verified domains have no account**, as contractors on
-  `gmail.com` don't, until the domain is verified; invite them another way.
+  `gmail.com` don't, until the domain is verified; `UserAccountWithheld` says so, so invite them
+  another way.
 - **An existing account whose address isn't verified isn't linked** until its owner verifies it,
   and a model without `email_verified_at` (or an `email_verified` of its own) never links one.
 - **On MySQL, an address the collation can't tell from another account's**, as

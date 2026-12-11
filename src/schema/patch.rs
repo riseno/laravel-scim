@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use scim_v2::filter::{AttrExp, CompValue, CompareOp, PatchPath, ValFilter};
 use scim_v2::models::others::{OperationTarget, PatchOp, PatchOperation};
+use scim_v2::schema_urns;
 use serde_json::{Map, Value};
 
 use crate::Error;
@@ -142,10 +143,13 @@ fn at_path(
         PatchPath::Attr(attr) => attr,
         PatchPath::Value(value_path) => &value_path.attr,
     };
-    let core = attr
-        .uri
-        .as_deref()
-        .is_none_or(|uri| uri.eq_ignore_ascii_case(kind.core()));
+    // Entra ID's tutorial patches the enterprise manager as `manager`, which the core schema
+    // doesn't have.
+    let uri = attr.uri.as_deref().or_else(|| {
+        (kind == Kind::User && attr.name.eq_ignore_ascii_case("manager"))
+            .then_some(schema_urns::ENTERPRISE_USER)
+    });
+    let core = uri.is_none_or(|uri| uri.eq_ignore_ascii_case(kind.core()));
     if core && kind.ignored(&attr.name) {
         return Ok(());
     }
@@ -159,7 +163,7 @@ fn at_path(
         }
         other => other,
     };
-    let Some(container) = container(kind, attributes, attr.uri.as_deref(), op != Op::Remove) else {
+    let Some(container) = container(kind, attributes, uri, op != Op::Remove) else {
         return Ok(());
     };
     let name = key_for(

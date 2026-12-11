@@ -1,6 +1,7 @@
 //! The tests' application: a user model with `Provisionable` (and a `department` column the
-//! enterprise extension fills), laravel-organization's organizations, and a listener that records
-//! every laravel-scim event. Several instances share one database the way separate servers do:
+//! enterprise extension fills), laravel-organization's organizations, a listener that records
+//! every laravel-scim event, and a web page for every path no route has, as an Inertia
+//! application's error page. Several instances share one database the way separate servers do:
 //! each `Application` has its own pool, container and cache, and the database is the only thing
 //! they share. Every test gets a database of its own, migrated for real: SQLite in a file, or one
 //! on the server `TEST_DATABASE_URL` names, as CI's PostgreSQL and MySQL jobs do, created for the
@@ -16,15 +17,18 @@ use laravel::db::{self, Values, values};
 use laravel::event::Event;
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
-use laravel::http::Method;
+use laravel::http::{IntoResponse as _, Method, Request, StatusCode};
 use laravel::model::{create, model};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use laravel::view::Html;
+use laravel_organization::Role;
 use laravel_organization::{HasOrganizations, Organization, OrganizationServiceProvider};
 use laravel_scim::{
     GroupCreated, GroupDeleted, GroupMembershipChanged, GroupUpdated, Provisionable,
-    ScimServiceProvider, ScimToken, ScimUser, UserDeprovisioned, UserProvisioned, UserUpdated,
+    ScimServiceProvider, ScimToken, ScimUser, UserAccountWithheld, UserDeprovisioned,
+    UserProvisioned, UserUpdated,
 };
 use serde_json::Value;
 
@@ -359,12 +363,15 @@ fn new_database() -> (String, Database) {
     }
 }
 
+/// The tests' own role, between admin and member.
+pub const BILLING: Role = Role::custom("billing");
+
 /// The provider as most tests register it: groups `Admins` and `Billing` give `admin` and
 /// `billing`.
 pub fn provider() -> ScimServiceProvider<User> {
     ScimServiceProvider::<User>::new()
-        .group_role("Admins", "admin")
-        .group_role("Billing", "billing")
+        .group_role("Admins", Role::Admin)
+        .group_role("Billing", BILLING)
 }
 
 /// Records each event in `recorded_events`.
@@ -391,12 +398,24 @@ pub fn configure(url: &str, provider: ScimServiceProvider<User>) -> ApplicationB
             ("APP_URL", "https://app.test"),
         ])
         .with_migrations(migrations())
+        // A page for every path no route has, in the `web` group and its session, as an
+        // application's Inertia error page is.
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.fallback(async |request: Request| {
+                    request.session()?.put("seen", true);
+                    Ok::<_, laravel::Error>(
+                        Html::raw("<h1>Not Found</h1>").with_status(StatusCode::NOT_FOUND),
+                    )
+                });
+            });
+        })
         .with_providers(move |providers| {
             providers.add(OrganizationServiceProvider::<User>::new().roles([
-                laravel_organization::Role::Owner,
-                laravel_organization::Role::Admin,
-                laravel_organization::Role::custom("billing"),
-                laravel_organization::Role::Member,
+                Role::Owner,
+                Role::Admin,
+                BILLING,
+                Role::Member,
             ]));
             providers.add(
                 provider
@@ -410,6 +429,7 @@ pub fn configure(url: &str, provider: ScimServiceProvider<User>) -> ApplicationB
             record!(
                 events,
                 UserProvisioned,
+                UserAccountWithheld,
                 UserUpdated,
                 UserDeprovisioned,
                 GroupCreated,

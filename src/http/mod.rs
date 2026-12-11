@@ -122,9 +122,8 @@ pub(crate) fn id_of(kind: Kind, id: &str) -> Result<Uuid, Error> {
     })
 }
 
-/// Every error under the SCIM prefix, the framework's too (a `404` route, a `413` body, a `429`
-/// from the rate limit, a `500`), as RFC 7644 §3.12's error body. Its headers stay, so a `429`
-/// keeps its `Retry-After`.
+/// Every error under the SCIM prefix, the framework's too (a `405`, a `413` body, a `500`), as RFC
+/// 7644 §3.12's error body. Its headers stay, so a `429` keeps its `Retry-After`.
 pub(crate) fn error_body(
     mut response: Response,
     error: &laravel::Error,
@@ -137,8 +136,9 @@ pub(crate) fn error_body(
     }
     let status = response.status();
     let ours = error.downcast_ref::<Error>();
-    // A server error's message is for the application's log: it may hold the database's.
-    let detail = if status.is_server_error() {
+    // A server error's message is for the application's log: it may hold the database's. A `501`
+    // says what the server doesn't do.
+    let detail = if status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED {
         "Server Error: try again later.".to_owned()
     } else {
         ours.map_or_else(|| error.to_string(), ToString::to_string)

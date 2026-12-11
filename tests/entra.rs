@@ -1,12 +1,16 @@
 //! Microsoft Entra ID's provisioning, as its documentation shows the requests: Test connection,
 //! the user and group lifecycle, and the PATCH shapes it sends with and without the
 //! `aadOptscim062020` flag ("Replace", `"False"`, `members` removed by a `value` list, path-less
-//! replaces whose keys are paths).
+//! replaces whose keys are paths), and its enterprise manager, as an id or a list of one.
 
 mod common;
 
-use common::{assert_scim_error, cluster, fixture, user_with_email, verify_domain, with_ids};
+use common::{
+    assert_scim_error, cluster, fixture, patch_op, user_body, user_with_email, verify_domain,
+    with_ids,
+};
 use laravel_organization::prelude::*;
+use laravel_scim::prelude::*;
 use serde_json::json;
 
 const ENTERPRISE: &str = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
@@ -256,6 +260,88 @@ async fn entra_provisions_groups_and_their_members() {
     // Delete Group.
     scim.delete(&path).await.assert_status(204);
     assert_scim_error(&scim.get(&path).await, 404, None, "No Group");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entra_sets_and_clears_a_manager_in_each_shape_it_sends() {
+    let cluster = cluster(1).await;
+    let (acme, token) = cluster.tenant("acme").await;
+    let scim = cluster.scim(0, &token);
+    let michael = scim
+        .create_user(user_body("michael@acme.test", "michael@acme.test"))
+        .await;
+    let manager = json!({ "value": michael });
+
+    // The tutorial's user: the enterprise manager as the manager's id.
+    let mut erin = user_body("erin@acme.test", "erin@acme.test");
+    erin["schemas"] = json!(["urn:ietf:params:scim:schemas:core:2.0:User", ENTERPRISE]);
+    erin[ENTERPRISE] = json!({ "manager": michael });
+    let created = scim.post("/Users", erin).await;
+    created.assert_status(201);
+    assert_eq!(created.json()[ENTERPRISE]["manager"], manager);
+    let path = format!("/Users/{}", created.json()["id"].as_str().unwrap());
+
+    // The attribute mapping's `urn:..:User:manager`, given the id, by a path or without one.
+    let urn = format!("{ENTERPRISE}:manager");
+    for operation in [
+        json!({ "op": "Add", "path": urn, "value": michael }),
+        json!({ "op": "replace", "value": { urn.clone(): michael } }),
+        json!({ "op": "replace", "path": urn, "value": { "value": michael } }),
+    ] {
+        let patched = scim.patch(&path, patch_op(json!([operation]))).await;
+        patched.assert_status(200);
+        assert_eq!(
+            patched.json()[ENTERPRISE]["manager"],
+            manager,
+            "{operation}"
+        );
+    }
+
+    // The tutorial's "Add Manager": `manager`, a list of one with its `$ref`.
+    let added = scim
+        .patch(
+            &path,
+            with_ids(
+                fixture("entra/add_manager"),
+                &[("00aa00aa-bb11-cc22-dd33-44ee44ee44ee", &michael)],
+            ),
+        )
+        .await;
+    added.assert_status(200);
+    let added = added.json();
+    assert_eq!(added[ENTERPRISE]["manager"]["value"], michael);
+    assert!(added.get("manager").is_none(), "{added}");
+    let id: laravel::str::Uuid = added["id"].as_str().unwrap().parse().unwrap();
+    let stored = cluster
+        .within(&acme, async || {
+            ScimUser::scoped().filter(ScimUser::id.eq(id)).first().await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stored
+            .enterprise()
+            .manager
+            .into_option()
+            .unwrap()
+            .value
+            .into_option(),
+        Some(michael.clone())
+    );
+
+    // And a remove of `manager` clears it.
+    let removed = scim
+        .patch(
+            &path,
+            patch_op(json!([{ "op": "Remove", "path": "manager" }])),
+        )
+        .await;
+    removed.assert_status(200);
+    assert!(
+        removed.json()[ENTERPRISE].get("manager").is_none(),
+        "{}",
+        removed.text()
+    );
 }
 
 fn url_encoded(text: &str) -> String {

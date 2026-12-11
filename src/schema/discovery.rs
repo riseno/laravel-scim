@@ -5,11 +5,11 @@ use scim_v2::models::scim_schema::get_schemas;
 use scim_v2::schema_urns;
 use serde_json::{Value, json};
 
-/// `/ServiceProviderConfig`, under `base`, the SCIM base URL.
+/// `/ServiceProviderConfig`, under `base`, the SCIM base URL. It has no `documentationUri`: that
+/// is the application's help for its customers, which the package doesn't know.
 pub(crate) fn service_provider_config(base: &str, max_results: u32) -> Value {
     json!({
         "schemas": [schema_urns::SERVICE_PROVIDER_CONFIG],
-        "documentationUri": "https://packages.atomesh.io/packages/laravel-scim",
         "patch": { "supported": true },
         "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
         "filter": { "supported": true, "maxResults": max_results },
@@ -52,7 +52,8 @@ pub(crate) fn resource_types(base: &str) -> Vec<Value> {
     .collect()
 }
 
-/// `/Schemas`: RFC 7643's User, Group and enterprise User schemas.
+/// `/Schemas`: RFC 7643's User, Group and enterprise User schemas, each a resource of the Schema
+/// schema (§8.7.1).
 pub(crate) fn schemas(base: &str) -> Vec<Value> {
     get_schemas(vec!["user", "group", "enterprise_user"])
         .expect("scim_v2 embeds these schemas")
@@ -60,6 +61,7 @@ pub(crate) fn schemas(base: &str) -> Vec<Value> {
         .filter_map(|schema| serde_json::to_value(schema).ok())
         .map(|mut schema| {
             let id = schema["id"].as_str().unwrap_or_default().to_owned();
+            schema["schemas"] = json!([schema_urns::SCHEMA]);
             schema["meta"] =
                 json!({ "resourceType": "Schema", "location": format!("{base}/Schemas/{id}") });
             schema

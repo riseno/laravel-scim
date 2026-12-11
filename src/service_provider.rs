@@ -6,6 +6,7 @@ use laravel::foundation::ServiceProvider;
 use laravel_organization::{OrganizationConfig, Role};
 
 use crate::console::Token;
+use crate::error::listed;
 use crate::http::{error_body, routes::routes};
 use crate::models::provisioning::Provisioning;
 use crate::{Error, Provisionable, ScimConfig};
@@ -31,7 +32,7 @@ laravel::db::migrations!(fn migrations = "database/migrations");
 /// });
 /// ```
 pub struct ScimServiceProvider<U> {
-    group_roles: Vec<(String, String)>,
+    group_roles: Vec<(String, Role)>,
     delete_deprovisioned: bool,
     users: PhantomData<fn() -> U>,
 }
@@ -56,28 +57,32 @@ impl<U: Provisionable> ScimServiceProvider<U> {
         }
     }
 
-    /// Gives members of the SCIM group named `group` the laravel-organization role named `role`,
-    /// as laravel-workos's `group_role` does. The first mapping that names one of a user's groups
+    /// Gives members of the SCIM group named `group` laravel-organization's `role`, as
+    /// laravel-workos's `group_role` does. The first mapping that names one of a user's groups
     /// decides their role, so list the strongest first; a user in none gets `member`. Names
     /// compare without case.
     ///
     /// ```no_run
+    /// use laravel_organization::Role;
     /// # use laravel::model::model;
     /// # #[model] pub struct User { pub id: i64, pub email: String }
     /// # impl laravel_organization::HasOrganizations for User {}
     /// # impl laravel_scim::Provisionable for User {}
+    ///
+    /// const BILLING: Role = Role::custom("billing");
+    ///
     /// let provider = laravel_scim::ScimServiceProvider::<User>::new()
-    ///     .group_role("IT Admins", "admin")
-    ///     .group_role("Engineering", "member");
+    ///     .group_role("IT Admins", Role::Admin)
+    ///     .group_role("Finance", BILLING);
     /// ```
     ///
     /// With a mapping, the identity provider's groups decide members' roles; without any, members
     /// join as `member` and their roles are the application's to change. The owner keeps
-    /// ownership either way. The application doesn't boot when `role` isn't one of
-    /// laravel-organization's roles, or is `owner`.
+    /// ownership either way. The application doesn't boot when `role` isn't one that
+    /// `OrganizationServiceProvider::roles` lists, or is the owner, which no group gives.
     #[must_use]
-    pub fn group_role(mut self, group: &str, role: &str) -> Self {
-        self.group_roles.push((group.to_owned(), role.to_owned()));
+    pub fn group_role(mut self, group: &str, role: impl Into<Role>) -> Self {
+        self.group_roles.push((group.to_owned(), role.into()));
         self
     }
 
@@ -134,21 +139,27 @@ impl<U: Provisionable> ServiceProvider for ScimServiceProvider<U> {
             .into());
         }
         let roles = &config.section::<OrganizationConfig>().roles;
-        if let Some((group, role)) = self.group_roles.iter().find(|(_, role)| {
-            !roles
-                .iter()
-                .any(|known| known.name() == role && *known != Role::Owner)
-        }) {
-            let assignable: Vec<&str> = roles
-                .iter()
-                .filter(|role| **role != Role::Owner)
-                .map(|role| role.name())
-                .collect();
-            return Err(Error::InvalidConfig(format!(
-                "group_role(\"{group}\", \"{role}\") names a role laravel-organization doesn't have: use one of {}, or add it to OrganizationServiceProvider::roles",
-                assignable.join(", ")
-            ))
-            .into());
+        let assignable: Vec<&str> = roles
+            .iter()
+            .filter(|role| **role != Role::Owner)
+            .map(|role| role.name())
+            .collect();
+        for (group, role) in &self.group_roles {
+            let mapping = format!("group_role(\"{group}\", {role})");
+            if *role == Role::Owner {
+                return Err(Error::InvalidConfig(format!(
+                    "{mapping} maps a group to the owner, which no group gives: an organization has one owner, who changes only with Organization::transfer_ownership. Map the group to {}",
+                    listed(&assignable, "or")
+                ))
+                .into());
+            }
+            if !roles.contains(role) {
+                return Err(Error::InvalidConfig(format!(
+                    "{mapping} names a role OrganizationServiceProvider::roles doesn't list: add it there, or map the group to {}",
+                    listed(&assignable, "or")
+                ))
+                .into());
+            }
         }
         Ok(())
     }

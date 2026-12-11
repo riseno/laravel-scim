@@ -12,7 +12,7 @@ use laravel::str::{Uuid, uuid7};
 use laravel_organization::{BelongsToTenant as _, Current, Organization};
 use serde_json::{Map, Value, json};
 
-use crate::events::{GroupMember, Pending};
+use crate::events::Pending;
 use crate::http::controllers::users::patch_of;
 use crate::http::{
     base_url, body, check_version, id_of, list, not_modified, page, resource, stale,
@@ -144,7 +144,8 @@ pub async fn patch<U: Provisionable>(
     Ok(NoContent.with_header(header::ETAG, group.etag()))
 }
 
-/// `DELETE /Groups/{id}`: `204`; its members' roles follow the groups they're still in.
+/// `DELETE /Groups/{id}`: `204`; its members leave it first, and their roles follow the groups
+/// they're still in.
 pub async fn destroy<U: Provisionable>(
     Current(organization): Current<Organization>,
     Params(id): Params<String>,
@@ -155,13 +156,18 @@ pub async fn destroy<U: Provisionable>(
         let organization = take_turn(organization.id).await?;
         let group = find(&id).await?;
         check_version(Kind::Group, group.version, if_match.as_deref())?;
-        let members = group.member_ids().await?;
+        let members = group.members().await?;
         ScimGroup::scoped()
             .filter(ScimGroup::id.eq(group.id))
             .delete()
             .await?;
-        reassign_roles::<U>(&organization, &members).await?;
+        let ids: Vec<Uuid> = members.iter().map(|member| member.id).collect();
+        reassign_roles::<U>(&organization, &ids).await?;
         let mut events = Pending::default();
+        if !members.is_empty() {
+            let members: Vec<&ScimUser> = members.iter().collect();
+            events.push(GroupMembershipChanged::of(&group, &[], &members));
+        }
         events.push(GroupDeleted {
             organization_id: group.organization_id,
             group_id: group.id.to_string(),
@@ -354,17 +360,8 @@ async fn set_members<U: Provisionable>(
         .chain(removed.iter().copied())
         .collect();
     reassign_roles::<U>(organization, &changed).await?;
-    let member = |user: &ScimUser| GroupMember {
-        scim_id: user.id.to_string(),
-        user_id: user.user_id,
-    };
-    events.push(GroupMembershipChanged {
-        organization_id: group.organization_id,
-        group_id: group.id.to_string(),
-        display_name: group.display_name.clone(),
-        added: added.into_iter().map(member).collect(),
-        removed: removed_users.iter().map(member).collect(),
-    });
+    let removed_users: Vec<&ScimUser> = removed_users.iter().collect();
+    events.push(GroupMembershipChanged::of(group, &added, &removed_users));
     Ok(())
 }
 

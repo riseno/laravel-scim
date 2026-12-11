@@ -383,7 +383,7 @@ async fn bad_requests_get_scim_errors_that_say_what_to_do() {
         &cluster.scim(0, "scim_wrong").get("/Users").await,
         401,
         None,
-        "scim:token",
+        "ask the application's administrators",
     );
     assert_scim_error(
         &cluster.app().get("/scim/v2/Users").await,
@@ -589,6 +589,79 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
         .await;
     assert_scim_error(&twice, 409, Some("uniqueness"), "already provisioned");
     let _ = id;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_without_an_account_is_announced_and_again_once_they_have_one() {
+    let cluster = cluster(1).await;
+    let (acme, token) = cluster.tenant("acme").await;
+    let scim = cluster.scim(0, &token);
+    let since = async |seen: &mut usize| {
+        let events = cluster.events().await;
+        let new = events[*seen..].to_vec();
+        *seen = events.len();
+        new
+    };
+    let mut seen = 0;
+
+    // Created, or activated, off Acme's verified domains: stored, and announced, once.
+    let sam = scim
+        .create_user(user_body("sam@partner.test", "Sam@Partner.test"))
+        .await;
+    let events = since(&mut seen).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    let (name, withheld) = &events[0];
+    assert_eq!(name, "UserAccountWithheld");
+    assert_eq!(
+        (
+            &withheld["scim_id"],
+            &withheld["email"],
+            &withheld["organization_id"]
+        ),
+        (&json!(sam), &json!("sam@partner.test"), &json!(acme.id))
+    );
+    assert_eq!(withheld["resource"]["userName"], "sam@partner.test");
+    let mut inactive = user_body("lee@partner.test", "lee@partner.test");
+    inactive["active"] = json!(false);
+    let lee = scim.create_user(inactive).await;
+    assert_eq!(since(&mut seen).await, []);
+    scim.patch(
+        &format!("/Users/{lee}"),
+        patch_op(json!([{ "op": "replace", "path": "active", "value": true }])),
+    )
+    .await
+    .assert_status(200);
+    let events = since(&mut seen).await;
+    assert_eq!(
+        (events.len(), events[0].0.as_str(), &events[0].1["scim_id"]),
+        (1, "UserAccountWithheld", &json!(lee))
+    );
+
+    // A change that leaves Sam without one is an update.
+    let title =
+        |title: &str| patch_op(json!([{ "op": "replace", "path": "title", "value": title }]));
+    scim.patch(&format!("/Users/{sam}"), title("Partner"))
+        .await
+        .assert_status(200);
+    let events = since(&mut seen).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].0.as_str(), &events[0].1["user_id"]),
+        ("UserUpdated", &json!(null))
+    );
+
+    // Once Acme verifies the domain, the next change gives Sam an account: provisioned.
+    verify_domain(&cluster, &acme, "partner.test").await;
+    scim.patch(&format!("/Users/{sam}"), title("Lead"))
+        .await
+        .assert_status(200);
+    let account = user_with_email(&cluster, "sam@partner.test").await.unwrap();
+    let events = since(&mut seen).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (events[0].0.as_str(), &events[0].1["user_id"]),
+        ("UserProvisioned", &json!(account.id))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

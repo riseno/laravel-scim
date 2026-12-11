@@ -19,7 +19,8 @@ use crate::models::provisioning::{Access, sync, take_turn};
 use crate::schema::list::{ListQuery, project, projection};
 use crate::schema::{Kind, etag_matches, filter, patch, user};
 use crate::{
-    Error, Provisionable, ScimConfig, ScimUser, UserDeprovisioned, UserProvisioned, UserUpdated,
+    Error, GroupMembershipChanged, Provisionable, ScimConfig, ScimGroup, ScimUser,
+    UserAccountWithheld, UserDeprovisioned, UserProvisioned, UserUpdated,
 };
 
 /// `GET /Users`: a page of the organization's users, filtered and sorted as asked.
@@ -152,7 +153,7 @@ pub async fn patch<U: Provisionable>(
 }
 
 /// `DELETE /Users/{id}`: deprovisions the user and forgets them, `204`; their id is a `404` from
-/// now on.
+/// now on. They leave their groups, each a new version.
 pub async fn destroy<U: Provisionable>(
     Current(organization): Current<Organization>,
     Params(id): Params<String>,
@@ -166,11 +167,19 @@ pub async fn destroy<U: Provisionable>(
         let mut user = current.clone();
         user.active = false;
         let access = sync::<U>(&mut organization, &mut user, current.active).await?;
+        let groups = current.groups().await?;
         ScimUser::scoped()
             .filter(ScimUser::id.eq(current.id))
             .delete()
             .await?;
+        let ids: Vec<Uuid> = groups.iter().map(|group| group.id).collect();
+        if !ids.is_empty() {
+            update!(ScimGroup::scoped().filter(ScimGroup::id.is_in(&ids)) { version += 1 }).await?;
+        }
         let mut events = Pending::default();
+        for group in &groups {
+            events.push(GroupMembershipChanged::of(group, &[], &[&current]));
+        }
         push_event(&mut events, &user, &access, Some(&current));
         Ok(events)
     })
@@ -291,6 +300,12 @@ fn push_event(events: &mut Pending, user: &ScimUser, access: &Access, before: Op
             organization_id,
             scim_id,
             user_id,
+            resource,
+        }),
+        (Access::Withheld, _) => events.push(UserAccountWithheld {
+            organization_id,
+            scim_id,
+            email: user.email().unwrap_or_default().to_lowercase(),
             resource,
         }),
         (Access::Lost { account_deleted }, _) => events.push(UserDeprovisioned {

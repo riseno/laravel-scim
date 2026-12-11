@@ -1,5 +1,7 @@
+use std::time::Duration;
+
 use laravel::http::{Middleware, Next, Request, Response, header};
-use laravel::rate_limit::{self, Limit};
+use laravel::rate_limit::{self, Limit, Quota, TooManyAttempts};
 use laravel_organization::Organization;
 
 use crate::{Error, ScimConfig, ScimToken};
@@ -35,7 +37,14 @@ impl Middleware for AuthenticateScim {
             // Counted only for wrong tokens: identity providers share addresses between their
             // customers, so one customer's stale token mustn't hold up another's.
             let refusals = format!("laravel-scim:refused:{}", request.ip());
-            rate_limit::attempt(&refusals, Limit::per_minute(REFUSALS_PER_MINUTE)).await??;
+            within(
+                rate_limit::attempt(&refusals, Limit::per_minute(REFUSALS_PER_MINUTE)).await?,
+                "with a wrong token",
+            )?;
+            tracing::warn!(
+                ip = %request.ip(),
+                "a SCIM request had no token, or one no organization has: `laravel scim:token <organization> --rotate` gives the organization's identity provider a new one"
+            );
             return Err(laravel::Error::from(Error::Unauthorized)
                 .with_header(header::WWW_AUTHENTICATE, "Bearer realm=\"SCIM\""));
         };
@@ -43,13 +52,32 @@ impl Middleware for AuthenticateScim {
             return Err(Error::Suspended(organization.name).into());
         }
         let limit = laravel::config().section::<ScimConfig>().rate_limit;
-        rate_limit::attempt(
-            &format!("laravel-scim:{}", organization.id),
-            Limit::per_minute(limit),
-        )
-        .await??;
+        within(
+            rate_limit::attempt(
+                &format!("laravel-scim:{}", organization.id),
+                Limit::per_minute(limit),
+            )
+            .await?,
+            "for this organization",
+        )?;
         organization
             .execute(|| async { Ok(next.run(request).await) })
             .await
     }
+}
+
+/// A `429` for an attempt over the limit, which says what it is, as `600 requests a minute for
+/// this organization`, and when to retry, as its `Retry-After` does.
+fn within(attempt: Result<Quota, TooManyAttempts>, counted: &str) -> laravel::Result<()> {
+    let Err(over) = attempt else { return Ok(()) };
+    let wait = Duration::from(over.retry_after())
+        .as_millis()
+        .div_ceil(1_000)
+        .max(1);
+    let seconds = if wait == 1 { "second" } else { "seconds" };
+    Err(laravel::Error::from(Error::TooManyRequests(format!(
+        "The identity provider sent more than {} requests a minute {counted}: retry in {wait} {seconds}.",
+        over.limit()
+    )))
+    .with_header(header::RETRY_AFTER, wait.to_string()))
 }

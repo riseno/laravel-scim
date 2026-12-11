@@ -20,7 +20,7 @@ use crate::{Error, Provisionable, ScimGroup, ScimUser};
 /// How the provider provisions, from its builder.
 pub(crate) struct Provisioning {
     /// Group names and the roles they give, in the order they decide.
-    pub(crate) group_roles: Vec<(String, String)>,
+    pub(crate) group_roles: Vec<(String, Role)>,
     pub(crate) delete_deprovisioned: bool,
 }
 
@@ -41,6 +41,8 @@ pub(crate) struct ScimAccount {
 pub(crate) enum Access {
     /// They're a member now and weren't before.
     Gained,
+    /// They'd be a member now, new or reactivated, but may have no account yet.
+    Withheld,
     /// No change of access.
     Kept,
     /// They're out of the organization, and their account deleted when the flag says so.
@@ -87,7 +89,11 @@ pub(crate) async fn sync<U: Provisionable>(
         }
         None => {
             let Some(key) = account::<U>(organization, scim).await? else {
-                return Ok(Access::Kept);
+                return Ok(if was_active {
+                    Access::Kept
+                } else {
+                    Access::Withheld
+                });
             };
             scim.user_id = Some(key);
             find::<U>(key)
@@ -361,7 +367,7 @@ async fn join<U: Provisionable>(
     match user.role_in(organization).await? {
         None => {
             organization
-                .add_member(user, role.unwrap_or_else(|| role_named("member")))
+                .add_member(user, role.unwrap_or_else(member))
                 .await?;
             Ok(true)
         }
@@ -415,25 +421,29 @@ async fn mapped_role(scim_id: Uuid) -> laravel::Result<Option<Role>> {
         .filter(ScimGroup::id.is_in(&group_ids))
         .pluck(ScimGroup::display_name)
         .await?;
-    let role = provisioning
-        .group_roles
-        .iter()
-        .find(|(group, _)| groups.iter().any(|name| name.eq_ignore_ascii_case(group)))
-        .map_or("member", |(_, role)| role.as_str());
-    Ok(Some(role_named(role)))
+    Ok(Some(
+        provisioning
+            .group_roles
+            .iter()
+            .find(|(group, _)| groups.iter().any(|name| name.eq_ignore_ascii_case(group)))
+            .map_or_else(member, |(_, role)| *role),
+    ))
 }
 
-/// laravel-organization's role named `name`, never the owner; the boot check makes sure mappings
-/// name real ones, so only a missing `member` falls back, to the lowest role.
-pub(crate) fn role_named(name: &str) -> Role {
+/// The role of a user no mapping names: `member`, or the lowest role when the application has no
+/// `member`.
+fn member() -> Role {
     let roles = laravel::config()
         .section::<OrganizationConfig>()
         .roles
         .clone();
+    if roles.contains(&Role::Member) {
+        return Role::Member;
+    }
     roles
         .iter()
-        .find(|role| role.name() == name && **role != Role::Owner)
-        .or_else(|| roles.iter().rev().find(|role| **role != Role::Owner))
+        .rev()
+        .find(|role| **role != Role::Owner)
         .copied()
         .unwrap_or(Role::Member)
 }

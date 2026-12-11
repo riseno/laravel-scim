@@ -13,7 +13,7 @@ pub use crate::config::ScimConfig;
 pub use crate::error::Error;
 pub use crate::events::{
     GroupCreated, GroupDeleted, GroupMember, GroupMembershipChanged, GroupUpdated,
-    UserDeprovisioned, UserProvisioned, UserUpdated,
+    UserAccountWithheld, UserDeprovisioned, UserProvisioned, UserUpdated,
 };
 pub use crate::http::AuthenticateScim;
 pub use crate::models::scim_group::ScimGroup;

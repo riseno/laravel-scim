@@ -11,9 +11,10 @@ use laravel::errors::Status;
 #[derive(Debug, thiserror::Error, Status)]
 #[non_exhaustive]
 pub enum Error {
-    /// The request has no bearer token, or one that no organization has.
+    /// The request has no bearer token, or one that no organization has. The identity provider's
+    /// administrator reads it, so it says whom to ask; the log says how to make a new one.
     #[error(
-        "The SCIM token is missing, revoked or wrong: copy the organization's current token into the identity provider (`laravel scim:token <organization> --rotate` makes a new one)."
+        "The SCIM token is missing, revoked or wrong: ask the application's administrators for the organization's current SCIM token, and paste it into the identity provider."
     )]
     #[status(401)]
     Unauthorized,
@@ -25,7 +26,7 @@ pub enum Error {
     #[status(403)]
     Suspended(String),
 
-    /// No resource of the kind has the id in this organization.
+    /// No user or group has the id in this organization.
     #[error(
         "No {resource} with id `{id}` in this organization: it was deleted, or was never provisioned here."
     )]
@@ -36,6 +37,23 @@ pub enum Error {
         /// The id asked for.
         id: String,
     },
+
+    /// A path under the prefix that is no endpoint, or a resource type or schema the server
+    /// doesn't have: which ones there are.
+    #[error("{0}")]
+    #[status(404)]
+    NoEndpoint(String),
+
+    /// `/Me` or `/Bulk`, which the server doesn't support: what to send instead.
+    #[error("{0}")]
+    #[status(501)]
+    NotImplemented(String),
+
+    /// More requests a minute than the organization's rate limit, or wrong tokens than an address
+    /// may send: when to retry. The response has its `Retry-After`.
+    #[error("{0}")]
+    #[status(429)]
+    TooManyRequests(String),
 
     /// A unique value, such as `userName` or a group's `displayName`, is taken.
     #[error("{0}")]
@@ -130,6 +148,18 @@ impl Error {
             Self::InvalidPath(_) => Some("invalidPath"),
             Self::NoTarget(_) => Some("noTarget"),
             _ => None,
+        }
+    }
+}
+
+/// Names for a message, as `admin, billing or member`.
+pub(crate) fn listed(names: &[impl AsRef<str>], conjunction: &str) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.as_ref().to_owned(),
+        [rest @ .., last] => {
+            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
+            format!("{} {conjunction} {}", rest.join(", "), last.as_ref())
         }
     }
 }

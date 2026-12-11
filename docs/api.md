@@ -10,7 +10,7 @@ HTTP status.
 | Item | Signature | Does |
 | --- | --- | --- |
 | `ScimServiceProvider<U>` | `::<User>::new()` | Registers the endpoints under `SCIM_PREFIX` behind `AuthenticateScim`, the migrations, `scim:token`, and SCIM error bodies; register it after `OrganizationServiceProvider` |
-| | `.group_role(group, role)` | Members of the SCIM group named `group` (any case) get laravel-organization's `role`; the first mapping naming one of a user's groups decides, none gives `member`. With any mapping, groups decide roles; boot fails on an unknown role or `owner` |
+| | `.group_role(group: &str, role: impl Into<Role>)` | Members of the SCIM group named `group` (any case) get laravel-organization's `role`, as `Role::Admin` or `Role::custom("billing")`; the first mapping naming one of a user's groups decides, none gives `member`. With any mapping, groups decide roles; boot fails on a role `OrganizationServiceProvider::roles` doesn't list, or the owner |
 | | `.delete_deprovisioned_users()` | Deprovisioning also deletes the account, through the model, when this organization's SCIM made it and it's in no other organization |
 | `Provisionable` | `impl Provisionable for User {}` | The user as SCIM provisions it; needs laravel-organization's `HasOrganizations` |
 | | `fn scim_columns(user: &ScimUser, columns: Values) -> Values` | The columns written to the account on create and on each change; `columns` holds the defaults: `name`, `first_name`, `last_name`, each when the table has it. The package writes `email` and `email_verified_at` after it, so those set here are ignored; a linked account keeps its address, with a warning, when the new one is off the organization's verified domains or another account's |
@@ -52,13 +52,14 @@ All `Clone`, `Debug`, `Serialize`, `Deserialize` and `Queueable`; dispatched aft
 
 | Event | Fields | When |
 | --- | --- | --- |
-| `UserProvisioned` | `organization_id, scim_id, user_id: i64, resource` | A user gains access: created active, or reactivated |
-| `UserUpdated` | `organization_id, scim_id, user_id: Option<i64>, resource` | Attributes changed, access didn't |
+| `UserProvisioned` | `organization_id, scim_id, user_id: i64, resource` | A user gains access: created active, reactivated, or given their account once the domain is verified |
+| `UserAccountWithheld` | `organization_id, scim_id, email, resource` | A user is created active, or reactivated, with no account, as their address is off the organization's verified domains |
+| `UserUpdated` | `organization_id, scim_id, user_id: Option<i64>, resource` | Attributes changed, access didn't; an owner alone in the organization kept on `active=false` too |
 | `UserDeprovisioned` | `organization_id, scim_id, user_id: Option<i64>, account_deleted, resource` | `active=false` or `DELETE` |
 | `GroupCreated` | `organization_id, group_id, display_name, external_id` | `POST /Groups` |
 | `GroupUpdated` | `organization_id, group_id, display_name, external_id` | A new `displayName` or `externalId` |
 | `GroupDeleted` | `organization_id, group_id, display_name, external_id` | `DELETE /Groups/{id}` |
-| `GroupMembershipChanged` | `organization_id, group_id, display_name, added: Vec<GroupMember>, removed: Vec<GroupMember>` | Members joined or left; never for a no-op |
+| `GroupMembershipChanged` | `organization_id, group_id, display_name, added: Vec<GroupMember>, removed: Vec<GroupMember>` | Members joined or left, by a change of members or a `DELETE` of the group or the member, before its `GroupDeleted` or their `UserDeprovisioned`; never for a no-op |
 | `GroupMember` | `scim_id, user_id: Option<i64>` | A member in `GroupMembershipChanged` |
 
 ## Endpoints
@@ -67,21 +68,23 @@ Under `SCIM_PREFIX`, each behind `AuthenticateScim`, answering `application/scim
 
 | Method and path | Answers |
 | --- | --- |
-| `GET /ServiceProviderConfig` | patch, filter (`maxResults`), sort and etag supported; bulk and changePassword not; `oauthbearertoken` |
+| `GET /ServiceProviderConfig` | patch, filter (`maxResults`), sort and etag supported; bulk and changePassword not; `oauthbearertoken`; no `documentationUri`, which would be the application's help |
 | `GET /ResourceTypes`, `GET /ResourceTypes/{User\|Group}` | Users with the enterprise extension (`required: false`), Groups |
-| `GET /Schemas`, `GET /Schemas/{urn}` | RFC 7643's User, Group and enterprise User schemas |
+| `GET /Schemas`, `GET /Schemas/{urn}` | RFC 7643's User, Group and enterprise User schemas, each with `schemas: ["urn:..:Schema"]` |
 | `GET /Users` | `ListResponse`: `filter`, `startIndex`, `count`, `sortBy`, `sortOrder`, `attributes`, `excludedAttributes` |
 | `POST /Users` | `201`, `Location`, `ETag`, with no account while the address is off the verified domains, whether or not one exists; `409 uniqueness` for a taken `userName`, an existing account whose address isn't verified, or one provisioned already |
 | `GET /Users/{id}` | `200`; `304` for a matching `If-None-Match`; `404` |
 | `PUT /Users/{id}` | `200`; replaces the attributes; `active` left out keeps the user as they were |
 | `PATCH /Users/{id}` | `200` with the user; RFC 7644 §3.5.2 |
-| `DELETE /Users/{id}` | `204`; deprovisions and forgets the user |
+| `DELETE /Users/{id}` | `204`; deprovisions and forgets the user, who leaves their groups, each a new version |
 | `GET /Groups` | `ListResponse`, members unless excluded |
 | `POST /Groups` | `201`; `409 uniqueness` for a taken `displayName` |
 | `GET /Groups/{id}` | `200` with members unless excluded |
 | `PUT /Groups/{id}` | `200`; `members` left out keeps them |
 | `PATCH /Groups/{id}` | `204` with `ETag` |
 | `DELETE /Groups/{id}` | `204` |
+| `/Me`, `/Bulk` | `501`, which says what to send instead |
+| Any other path | `404 NoEndpoint`, which lists the endpoints, whatever the request's `Accept` |
 
 Writes take `If-Match` (`W/"n"`, `"n"` or `*`): a stale one is a `412`.
 
@@ -109,6 +112,7 @@ default order is creation.
 | A path | `{"op": "replace", "path": "name.familyName", "value": "Jensen"}` |
 | A value filter, with or without a sub-attribute | `emails[type eq "work"].value`; selecting nothing adds `{"type": "work", "value": ..}` |
 | An extension's attribute | `urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department` |
+| Entra ID's manager | `manager` or `urn:..:enterprise:2.0:User:manager`, given the manager's id, a list of one `{"value", "$ref"}`, or `{"value"}`; kept as RFC 7643's `{"value": id}`, in bodies too |
 | No path | `{"op": "replace", "value": {"active": false}}`; keys may be paths (`"name.givenName"`) or schema URNs holding attributes |
 | Members | `add` a list, `remove` by `members[value eq ".."]`, by a `value` list (Entra ID), or all, `replace` the list |
 | Ops | `add`, `replace`, `remove`, any case; `replace` with `null` removes |
@@ -139,13 +143,16 @@ default order is creation.
 Each is answered as RFC 7644 §3.12's body: `schemas`, `status`, `scimType` when there is one, and
 `detail`, which says what to do next. The framework's errors under the prefix get the same body.
 A `500`'s `detail` is only "Server Error: try again later.": its message, which may hold the
-database's, goes to the application's log.
+database's, goes to the application's log. The `501`'s says what the server doesn't do.
 
 | Variant | Status | `scimType` | When |
 | --- | --- | --- | --- |
-| `Unauthorized` | 401 | | No token, or one no organization has, or its organization is trashed |
+| `Unauthorized` | 401 | | No token, or one no organization has, or its organization is trashed: ask the application's administrators for the current token; the log names `scim:token --rotate` |
 | `Suspended(organization)` | 403 | | The token's organization is suspended |
 | `NotFound { resource, id }` | 404 | | No user or group with the id in this organization |
+| `NoEndpoint(detail)` | 404 | | No endpoint at the path, or no resource type or schema with the id: which there are |
+| `NotImplemented(detail)` | 501 | | `/Me` or `/Bulk` |
+| `TooManyRequests(detail)` | 429 | | Past `SCIM_RATE_LIMIT`, or 30 wrong tokens a minute from one address: retry in how many seconds, with `Retry-After` |
 | `Uniqueness(detail)` | 409 | `uniqueness` | A taken `userName` or `displayName`, or an account provisioned as another user |
 | `AccountExists { email }` | 409 | `uniqueness` | An existing account whose owner hasn't verified its address |
 | `PreconditionFailed { resource, expected, current }` | 412 | | A stale `If-Match` |

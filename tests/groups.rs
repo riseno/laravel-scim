@@ -240,9 +240,79 @@ async fn groups_map_to_roles_and_the_application_reads_them() {
             "GroupCreated",
             "GroupMembershipChanged",
             "GroupUpdated",
+            "GroupMembershipChanged",
             "GroupDeleted"
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_group_or_a_member_says_who_left() {
+    let cluster = cluster(1).await;
+    let (_, token) = cluster.tenant("acme").await;
+    let scim = cluster.scim(0, &token);
+    let dana = scim
+        .create_user(user_body("dana@acme.test", "dana@acme.test"))
+        .await;
+    let sam = scim
+        .create_user(user_body("sam@acme.test", "sam@acme.test"))
+        .await;
+    let admins = scim
+        .create_group(
+            json!({ "displayName": "Admins", "members": [{ "value": dana }, { "value": sam }] }),
+        )
+        .await;
+    let billing = scim
+        .create_group(json!({ "displayName": "Billing", "members": [{ "value": dana }] }))
+        .await;
+    let names = |events: &[(String, Value)]| -> Vec<String> {
+        events.iter().map(|(name, _)| name.clone()).collect()
+    };
+
+    // A group's members leave it before it goes.
+    let seen = cluster.events().await.len();
+    scim.delete(&format!("/Groups/{admins}"))
+        .await
+        .assert_status(204);
+    let events = cluster.events().await.split_off(seen);
+    assert_eq!(names(&events), ["GroupMembershipChanged", "GroupDeleted"]);
+    let left = &events[0].1;
+    assert_eq!(
+        (&left["group_id"], &left["added"]),
+        (&json!(admins), &json!([]))
+    );
+    let mut removed: Vec<&str> = left["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|member| {
+            assert!(member["user_id"].is_i64(), "{member}");
+            member["scim_id"].as_str().unwrap()
+        })
+        .collect();
+    removed.sort_unstable();
+    let mut both = [dana.as_str(), sam.as_str()];
+    both.sort_unstable();
+    assert_eq!(removed, both);
+
+    // A member leaves their groups before they go, and each group is a new version.
+    let path = format!("/Groups/{billing}");
+    let version = scim.get(&path).await.json()["meta"]["version"].clone();
+    let seen = cluster.events().await.len();
+    scim.delete(&format!("/Users/{dana}"))
+        .await
+        .assert_status(204);
+    let events = cluster.events().await.split_off(seen);
+    assert_eq!(
+        names(&events),
+        ["GroupMembershipChanged", "UserDeprovisioned"]
+    );
+    assert_eq!(events[0].1["group_id"], billing);
+    assert_eq!(events[0].1["removed"][0]["scim_id"], dana);
+    assert_eq!(events[0].1["removed"][0]["user_id"], events[1].1["user_id"]);
+    let group = scim.get(&path).await.json();
+    assert_eq!(group["members"], json!([]));
+    assert_ne!(group["meta"]["version"], version);
 }
 
 #[tokio::test(flavor = "multi_thread")]

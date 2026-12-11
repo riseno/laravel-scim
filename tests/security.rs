@@ -427,15 +427,25 @@ async fn deprovisioning_never_reaches_another_organization() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_group_mapping_makes_an_owner() {
-    for role in ["owner", "Owner", "superadmin"] {
+    let boot = async |role: Role| {
         let app =
             common::configure("sqlite::memory:", provider().group_role("Everyone", role)).create();
-        let error = app.boot().await.unwrap_err().to_string();
+        app.boot().await.unwrap_err().to_string()
+    };
+    for owner in [Role::Owner, Role::custom("owner")] {
+        let error = boot(owner).await;
+        assert!(error.contains("transfer_ownership"), "{error}");
         assert!(
-            error.contains("names a role laravel-organization doesn't have"),
-            "{role}: {error}"
+            !error.contains("OrganizationServiceProvider::roles"),
+            "{error}"
         );
     }
+    let error = boot(Role::custom("superadmin")).await;
+    assert!(
+        error.contains("OrganizationServiceProvider::roles doesn't list")
+            && error.contains("admin, billing or member"),
+        "{error}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -97,18 +97,13 @@ async fn a_token_reaches_its_own_organization_alone() {
     );
 
     // The same names in Globex are Globex's own, and Dana's account isn't linked to Globex: her
-    // email's domain isn't one Globex verified.
+    // email's domain isn't one Globex verified, so Globex's SCIM user has no account.
     globex_scim
         .create_group(json!({ "displayName": "Admins" }))
         .await;
-    assert_scim_error(
-        &globex_scim
-            .post("/Users", user_body("dana@acme.test", "dana@acme.test"))
-            .await,
-        409,
-        Some("uniqueness"),
-        "isn't one of this organization's verified domains",
-    );
+    let globex_dana = globex_scim
+        .create_user(user_body("dana@acme.test", "dana@acme.test"))
+        .await;
 
     // Acme's are as they were.
     let account = user_with_email(&cluster, "dana@acme.test").await.unwrap();
@@ -130,9 +125,11 @@ async fn a_token_reaches_its_own_organization_alone() {
         1
     );
     let globex_users = cluster
-        .within(&globex, async || ScimUser::scoped().count().await)
+        .within(&globex, async || ScimUser::scoped().get().await)
         .await;
-    assert_eq!(globex_users, 0);
+    assert_eq!(globex_users.len(), 1);
+    assert_eq!(globex_users[0].id.to_string(), globex_dana);
+    assert_eq!(globex_users[0].user_id, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

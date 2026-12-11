@@ -16,6 +16,8 @@ async fn entra_provisions_a_user_through_their_lifecycle() {
     let cluster = cluster(1).await;
     let (acme, token) = cluster.tenant("acme").await;
     let scim = cluster.scim(0, &token);
+    // The customer verifies its users' domains, as it would before connecting Entra ID.
+    verify_domain(&cluster, &acme, "testuser.com").await;
 
     // Test connection: a random user and group that don't exist, as empty lists.
     let none = scim

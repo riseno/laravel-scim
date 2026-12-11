@@ -32,22 +32,26 @@ use crate::{Error, ScimGroup, ScimUser};
 /// impl laravel_scim::Provisionable for User {}
 /// ```
 ///
-/// A provisioned user's account is found by email, and made when there's none, so the model needs
-/// an `email` column, and every other column that has no default must be one
-/// [`scim_columns`](Self::scim_columns) fills: a `password` that isn't an `Option` needs one.
+/// A provisioned user's account is found by email, and made when there's none on the
+/// organization's verified domains, so the model needs an `email` column, and every other column
+/// that has no default must be one [`scim_columns`](Self::scim_columns) fills: a `password` that
+/// isn't an `Option` needs one. An existing account is linked once its owner has verified its
+/// address, which `HasOrganizations::email_verified` says.
 pub trait Provisionable: HasOrganizations {
     /// The columns a SCIM user writes to the user's row, when it's made and each time the identity
     /// provider changes it. `columns` holds the defaults, each when the table has the column:
     ///
-    /// - `email`: the primary address, else the work one, else the first, else a `userName` that
-    ///   is an address, in lower case; left out, with a warning, when it would move an account
-    ///   already linked to an address off the organization's verified domains, or another
-    ///   account's;
     /// - `name`: the `displayName`, else the formatted name, else the given and family names,
     ///   else the `userName`;
-    /// - `first_name` and `last_name`: the given and family names;
-    /// - `email_verified_at`: now, when the address changes to one on the organization's verified
-    ///   domains, else empty.
+    /// - `first_name` and `last_name`: the given and family names.
+    ///
+    /// The package writes `email` and `email_verified_at` itself, after these, so an `email` or
+    /// `email_verified_at` set here is ignored:
+    ///
+    /// - `email`: the primary address, else the work one, else the first, else a `userName` that
+    ///   is an address, in lower case; the account keeps its own, with a warning, when the new one
+    ///   is off the organization's verified domains, or another account's;
+    /// - `email_verified_at`: now, when the address changes, as it's on one of those domains.
     ///
     /// Add your own, from the enterprise extension or any attribute:
     ///
@@ -69,8 +73,7 @@ pub trait Provisionable: HasOrganizations {
     ///
     /// The writes go straight to the table, so they dispatch no model events: listen for
     /// [`UserProvisioned`](crate::UserProvisioned) and [`UserUpdated`](crate::UserUpdated)
-    /// instead. Leave `email` to the defaults: one set here isn't checked against the
-    /// organization's verified domains.
+    /// instead.
     fn scim_columns(user: &ScimUser, columns: Values) -> Values {
         let _ = user;
         columns
@@ -143,13 +146,19 @@ pub(crate) async fn find<U: Model<Key: UserKey>>(key: i64) -> laravel::Result<Op
         .await
 }
 
-pub(crate) async fn find_by_email<U: Model<Key: UserKey>>(
-    email: &str,
-) -> laravel::Result<Option<U>> {
+/// The accounts whose address the database takes for `email`, an address in lower case: on
+/// MySQL's default collation, that's also `ceo@bigcörp.test` for `ceo@bigcorp.test`, which only
+/// [`same_address`] tells apart.
+pub(crate) async fn accounts_with<U: Model<Key: UserKey>>(email: &str) -> laravel::Result<Vec<U>> {
     db::table(U::META.table)
         .filter(col("email").eq(email.to_owned()))
-        .first::<U>()
+        .get::<U>()
         .await
+}
+
+/// Whether the account's address is `email`, an address in lower case, without case.
+pub(crate) fn same_address<U: Model>(user: &U, email: &str) -> bool {
+    text_column(user, "email").is_some_and(|address| address.to_lowercase() == email)
 }
 
 /// Makes a user of the columns; their key.
@@ -194,15 +203,8 @@ const DEFAULTS: [&str; 5] = [
     "email_verified_at",
 ];
 
-/// The default columns for a SCIM user, written to `existing`'s row or a new one. `email` is the
-/// address to write, `None` to leave the account's; `verified` is whether it's on the
-/// organization's verified domains, which the organization vouches for.
-pub(crate) fn default_columns<U: Provisionable>(
-    scim: &ScimUser,
-    existing: Option<&U>,
-    email: Option<String>,
-    verified: bool,
-) -> Values {
+/// The default columns for a SCIM user, which `scim_columns` adds to.
+pub(crate) fn default_columns<U: Provisionable>(scim: &ScimUser) -> Values {
     let mut values = Values::new();
     for (column, value) in [
         ("name", Some(scim.name())),
@@ -213,8 +215,26 @@ pub(crate) fn default_columns<U: Provisionable>(
             values = values.set(column, value);
         }
     }
+    values
+}
+
+/// `values` with the account's `email` and `email_verified_at` as the package decides them, set
+/// after `scim_columns`, so an application's own can't write an address the package refused.
+/// `email` is the address for `existing`'s row or a new one, `None` to keep the account's as the
+/// database has it; `verified` is whether it's on the organization's verified domains, which the
+/// organization vouches for.
+pub(crate) fn address_columns<U: Provisionable>(
+    mut values: Values,
+    existing: Option<&U>,
+    email: Option<String>,
+    verified: bool,
+) -> Values {
+    let keep = |values: Values, column: &str| match existing {
+        Some(_) if has_column::<U>(column) => values.set(column, col(column)),
+        _ => values,
+    };
     let Some(email) = email else {
-        return values;
+        return keep(keep(values, "email"), "email_verified_at");
     };
     if has_column::<U>("email_verified_at") {
         let changed =
@@ -226,6 +246,8 @@ pub(crate) fn default_columns<U: Provisionable>(
             );
         } else if verified && existing.is_some_and(|user| !user.email_verified()) {
             values = values.set("email_verified_at", laravel::now().timestamp());
+        } else {
+            values = keep(values, "email_verified_at");
         }
     }
     if has_column::<U>("email") {

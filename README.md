@@ -25,7 +25,8 @@ let token = ScimToken::issue(&acme).await?;     // or `laravel scim:token acme`
 ScimToken::rotate(&acme).await?;                 // the old one works an hour more; or revoke
 // The IdP now creates, updates, deactivates and deletes users and groups at /scim/v2/Users and
 // /scim/v2/Groups: an active user is a member of Acme, with the role their groups map to;
-// `active=false` or DELETE takes them out. Existing accounts link only on Acme's verified domains.
+// `active=false` or DELETE takes them out. Accounts are made or linked only on Acme's verified
+// domains.
 let groups = acme.execute(|| ScimGroup::scoped().get()).await?;   // what the IdP pushed
 # Ok(()) }
 
@@ -133,18 +134,26 @@ A SCIM user is stored as the identity provider sent it, `ScimUser`, and linked t
 your `User`, which is a member of the token's organization while the SCIM user is active.
 
 - **Finding the account:** by email: the primary one, else the work one, else the first, else a
-  `userName` that is an address, in lower case. A new address makes a new account.
-- **Linking an existing account:** only when its email's domain is one of the organization's
-  verified laravel-organization domains, or this organization's SCIM linked or made it before, as
-  laravel-workos decides. Otherwise `POST /Users` is a `409` that says to verify the domain, so one
-  customer's identity provider can't take over another's user.
+  `userName` that is an address, in lower case, compared exactly, accents included, whatever the
+  database's collation.
+- **Only on the organization's verified domains**, its laravel-organization domains, as
+  laravel-workos decides: there a new address makes a new account, verified. A user with an
+  address elsewhere is stored with no account (`user_id` is `None`) and a warning, the same way
+  whether or not an account has the address, so one customer's identity provider can neither make
+  an account for someone else's address nor learn whether one exists. Once the organization
+  verifies the domain, the user's next update makes or links the account.
+- **Linking an existing account:** only when its owner verified its address
+  (`HasOrganizations::email_verified`, `email_verified_at` by default), as someone may have signed
+  up with an address that isn't theirs; otherwise `POST /Users` is a `409` that says so. An account
+  this organization's SCIM linked or made before links again, whatever its domain.
 - **Changing an address:** a linked account is updated through its link. A new address applies
   only when it's on the organization's verified domains and no other account has it; otherwise
   the account keeps its address, the rest of the update applies, and a warning says why. One
   customer's identity provider can't give an account it made someone else's address, whose owner,
   resetting its password, would land in that customer's organization.
 - **Columns:** `email`, `name`, `first_name` and `last_name`, when your table has them, and
-  `email_verified_at` when the address is on a verified domain. Add your own:
+  `email_verified_at`. The package writes `email` and `email_verified_at` itself, after
+  `scim_columns`, so one set there is ignored. Add your own:
 
 ```rust,no_run
 # #[laravel::model::model] pub struct User { pub id: i64, pub email: String, pub title: Option<String> }
@@ -303,8 +312,12 @@ PostgreSQL and MySQL.
 - **Tokens** are 48 random letters and digits after `scim_`, kept as their SHA-256 and looked up
   by it, then compared in constant time; a rotated one's hash is kept with its deadline, never the
   token. `NewScimToken`'s `Debug` shows `[redacted]`, and no error or log line holds one.
-- **Accounts** link only on the organization's verified domains, and take a new address only on
-  them, when no other account has it.
+- **Accounts** are made, linked and given a new address only on the organization's verified
+  domains, an existing one only once its owner verified its address, and a new address only when
+  no other account has it. Addresses compare exactly, so MySQL's accent-insensitive collation
+  can't stand `ceo@bigcorp.example` in for `ceo@bigcörp.example`.
+- **Large requests** take time in proportion to their size: a group's members, tens of thousands
+  in one request, are each read once.
 - **Tenancy:** `AuthenticateScim` runs each request with the token's organization current, and
   every query of the package's tables goes through laravel-organization's scoping, whose guard
   refuses one that forgets the organization. Another organization's id is a `404`, in a URL, a
@@ -375,8 +388,13 @@ Check the users, members, roles and events on your side after each step.
 - **Groups' members are users**; nested groups are refused.
 - **Writes take turns per organization**: a first import of many users at once is as fast as one
   write after another, within the rate limit.
-- **An account made off the organization's verified domains keeps its address** when the
-  identity provider changes it, until the domain is verified.
+- **Users off the organization's verified domains have no account**, as contractors on
+  `gmail.com` don't, until the domain is verified; invite them another way.
+- **An existing account whose address isn't verified isn't linked** until its owner verifies it,
+  and a model without `email_verified_at` (or an `email_verified` of its own) never links one.
+- **On MySQL, an address the collation can't tell from another account's**, as
+  `ceo@bigcorp.example` from `ceo@bigcörp.example`, gets no account, with a warning: the unique
+  index can't hold both.
 - **Accounts are written by column**, so your model's events don't run for them.
 - **A user's `groups`** attribute isn't returned; identity providers read membership from
   `/Groups`.

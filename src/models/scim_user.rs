@@ -34,7 +34,8 @@ pub struct ScimUser {
     pub id: Uuid,
     /// The organization whose identity provider provisioned the user.
     pub organization_id: i64,
-    /// The local user's key, while one is linked: an active user always has one.
+    /// The local user's key, while one is linked: an active user has one, unless their address is
+    /// off the organization's verified domains, until it verifies the domain.
     pub user_id: Option<i64>,
     /// The `userName`, as sent, unique in the organization without regard to case.
     pub user_name: String,

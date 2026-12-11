@@ -51,9 +51,17 @@ pub struct User {
 
 impl HasOrganizations for User {}
 
+/// A custom attribute the tests' application takes its users' address from, as an application
+/// with its own mapping would.
+pub const MAIL: &str = "urn:ietf:params:scim:schemas:extension:test:2.0:User:mail";
+
 impl Provisionable for User {
     fn scim_columns(user: &ScimUser, columns: Values) -> Values {
-        columns.set("department", user.enterprise().department.into_option())
+        let columns = columns.set("department", user.enterprise().department.into_option());
+        match user.attribute(MAIL).and_then(Value::as_str) {
+            Some(mail) => columns.set("email", mail.to_owned()),
+            None => columns,
+        }
     }
 }
 
@@ -107,25 +115,30 @@ impl Cluster {
         }
     }
 
-    /// A new organization, owned by a new user, and its SCIM token.
+    /// A new organization with `{slug}.test` verified, owned by a new user whose address there is
+    /// verified, and its SCIM token.
     pub async fn tenant(&self, slug: &str) -> (Organization, String) {
-        self.run(async || {
-            let owner = create!(User {
-                name: format!("{slug} owner"),
-                email: format!("owner@{slug}.test"),
+        let tenant = self
+            .run(async || {
+                let owner = create!(User {
+                    name: format!("{slug} owner"),
+                    email: format!("owner@{slug}.test"),
+                    email_verified_at: laravel::now().timestamp(),
+                })
+                .await
+                .expect("an owner");
+                let organization = create!(Organization {
+                    name: slug,
+                    owner_id: owner.user_id(),
+                })
+                .await
+                .expect("an organization");
+                let token = ScimToken::issue(&organization).await.expect("a token");
+                (organization, token.plain_text_token.clone())
             })
-            .await
-            .expect("an owner");
-            let organization = create!(Organization {
-                name: slug,
-                owner_id: owner.user_id(),
-            })
-            .await
-            .expect("an organization");
-            let token = ScimToken::issue(&organization).await.expect("a token");
-            (organization, token.plain_text_token.clone())
-        })
-        .await
+            .await;
+        verify_domain(self, &tenant.0, &format!("{slug}.test")).await;
+        tenant
     }
 
     /// The events laravel-scim dispatched, as `(event, payload)`, oldest first.

@@ -13,7 +13,7 @@ HTTP status.
 | | `.group_role(group, role)` | Members of the SCIM group named `group` (any case) get laravel-organization's `role`; the first mapping naming one of a user's groups decides, none gives `member`. With any mapping, groups decide roles; boot fails on an unknown role or `owner` |
 | | `.delete_deprovisioned_users()` | Deprovisioning also deletes the account, through the model, when this organization's SCIM made it and it's in no other organization |
 | `Provisionable` | `impl Provisionable for User {}` | The user as SCIM provisions it; needs laravel-organization's `HasOrganizations` |
-| | `fn scim_columns(user: &ScimUser, columns: Values) -> Values` | The columns written to the account on create and on each change; `columns` holds the defaults: `email`, `name`, `first_name`, `last_name`, `email_verified_at`, each when the table has it. A linked account's new `email` is left out, with a warning, when it's off the organization's verified domains or another account's; an `email` set here isn't checked, so leave it to the defaults |
+| | `fn scim_columns(user: &ScimUser, columns: Values) -> Values` | The columns written to the account on create and on each change; `columns` holds the defaults: `name`, `first_name`, `last_name`, each when the table has it. The package writes `email` and `email_verified_at` after it, so those set here are ignored; a linked account keeps its address, with a warning, when the new one is off the organization's verified domains or another account's |
 | | `.scim_user() -> Option<ScimUser>` | The user's SCIM user in the current organization |
 | | `.scim_groups() -> Vec<ScimGroup>` | Their SCIM groups in the current organization |
 | `AuthenticateScim` | middleware | On every SCIM route: the bearer token's organization made current with `execute`; `401`, `403` suspended, `429` past `SCIM_RATE_LIMIT` or 30 wrong tokens a minute from one address |
@@ -36,7 +36,7 @@ HTTP status.
 
 | Item | Signature | Does |
 | --- | --- | --- |
-| `ScimUser` | `#[model]`, `#[belongs_to_organization]`: `id: Uuid, organization_id, user_id, user_name, external_id, active, attributes: Value, version, created_at, updated_at` | `scim_users`: the resource as sent (without `id`, `meta`, `schemas`, `password`), linked to an account |
+| `ScimUser` | `#[model]`, `#[belongs_to_organization]`: `id: Uuid, organization_id, user_id, user_name, external_id, active, attributes: Value, version, created_at, updated_at` | `scim_users`: the resource as sent (without `id`, `meta`, `schemas`, `password`), linked to an account, none while the address is off the organization's verified domains |
 | | `.attribute(path) -> Option<&Value>` | An attribute by RFC 7644 path, case-insensitive: `title`, `name.givenName`, `urn:..:User:department` |
 | | `.email()`, `.name()`, `.given_name()`, `.family_name()` | The account's defaults: primary, else work, else first email, else an address `userName`; `displayName`, else formatted name, else parts, else `userName` |
 | | `.enterprise() -> EnterpriseUser` | RFC 7643 §4.3, scim_v2's type; each attribute `Asserted`, `.into_option()` |
@@ -71,7 +71,7 @@ Under `SCIM_PREFIX`, each behind `AuthenticateScim`, answering `application/scim
 | `GET /ResourceTypes`, `GET /ResourceTypes/{User\|Group}` | Users with the enterprise extension (`required: false`), Groups |
 | `GET /Schemas`, `GET /Schemas/{urn}` | RFC 7643's User, Group and enterprise User schemas |
 | `GET /Users` | `ListResponse`: `filter`, `startIndex`, `count`, `sortBy`, `sortOrder`, `attributes`, `excludedAttributes` |
-| `POST /Users` | `201`, `Location`, `ETag`; `409 uniqueness` for a taken `userName`, an account outside the verified domains, or one provisioned already |
+| `POST /Users` | `201`, `Location`, `ETag`, with no account while the address is off the verified domains, whether or not one exists; `409 uniqueness` for a taken `userName`, an existing account whose address isn't verified, or one provisioned already |
 | `GET /Users/{id}` | `200`; `304` for a matching `If-None-Match`; `404` |
 | `PUT /Users/{id}` | `200`; replaces the attributes; `active` left out keeps the user as they were |
 | `PATCH /Users/{id}` | `200` with the user; RFC 7644 §3.5.2 |
@@ -138,6 +138,8 @@ default order is creation.
 
 Each is answered as RFC 7644 §3.12's body: `schemas`, `status`, `scimType` when there is one, and
 `detail`, which says what to do next. The framework's errors under the prefix get the same body.
+A `500`'s `detail` is only "Server Error: try again later.": its message, which may hold the
+database's, goes to the application's log.
 
 | Variant | Status | `scimType` | When |
 | --- | --- | --- | --- |
@@ -145,7 +147,7 @@ Each is answered as RFC 7644 §3.12's body: `schemas`, `status`, `scimType` when
 | `Suspended(organization)` | 403 | | The token's organization is suspended |
 | `NotFound { resource, id }` | 404 | | No user or group with the id in this organization |
 | `Uniqueness(detail)` | 409 | `uniqueness` | A taken `userName` or `displayName`, or an account provisioned as another user |
-| `AccountExists { email, domain }` | 409 | `uniqueness` | An existing account outside the organization's verified domains |
+| `AccountExists { email }` | 409 | `uniqueness` | An existing account whose owner hasn't verified its address |
 | `PreconditionFailed { resource, expected, current }` | 412 | | A stale `If-Match` |
 | `InvalidFilter(detail)` | 400 | `invalidFilter` | A filter that doesn't parse, or an attribute that can't be filtered |
 | `InvalidSyntax(detail)` | 400 | `invalidSyntax` | A body that isn't JSON or the resource |

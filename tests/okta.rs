@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{assert_scim_error, cluster, fixture, user_with_email, with_ids};
+use common::{assert_scim_error, cluster, fixture, user_with_email, verify_domain, with_ids};
 use laravel_organization::prelude::*;
 use serde_json::json;
 
@@ -13,6 +13,8 @@ async fn okta_provisions_updates_and_deactivates_a_user() {
     let cluster = cluster(1).await;
     let (acme, token) = cluster.tenant("acme").await;
     let scim = cluster.scim(0, &token);
+    // The customer verifies its users' domain, as it would before connecting Okta.
+    verify_domain(&cluster, &acme, "okta.local").await;
 
     let check = scim
         .get("/Users?filter=userName%20eq%20%22test.user@okta.local%22&startIndex=1&count=100")

@@ -137,10 +137,11 @@ pub(crate) fn error_body(
     }
     let status = response.status();
     let ours = error.downcast_ref::<Error>();
-    let detail = match ours {
-        Some(error) => error.to_string(),
-        None if status.is_server_error() => "Server Error: try again later.".to_owned(),
-        None => error.to_string(),
+    // A server error's message is for the application's log: it may hold the database's.
+    let detail = if status.is_server_error() {
+        "Server Error: try again later.".to_owned()
+    } else {
+        ours.map_or_else(|| error.to_string(), ToString::to_string)
     };
     let scim_type = ours
         .and_then(Error::scim_type)

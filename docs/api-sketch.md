@@ -173,3 +173,7 @@ Dispatched in the request's transaction, so listeners run after commit; `Queueab
   `ScimToken::rotate(&acme).keep_old_for(..)` and `--keep-old-for`, with zero for at once.
 - **A linked account's new address applies only on the verified domains, and only when it's
   free** (0.1.0 step 1, as laravel-workos step 4c): otherwise the account keeps its address.
+- **Accounts only on the verified domains, linked only once verified** (0.1.0 step 2, the security
+  review, as laravel-workos findings 3 and 4): a user elsewhere is stored with no account, and an
+  existing account whose address nobody verified is a `409`. `email` and `email_verified_at` from
+  `scim_columns` are ignored.

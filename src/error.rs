@@ -42,17 +42,15 @@ pub enum Error {
     #[status(409)]
     Uniqueness(String),
 
-    /// The email is an existing account's, outside the organization's verified domains, so this
-    /// organization can't take it over.
+    /// The email is an existing account's whose owner hasn't verified it, so whoever signed up
+    /// with it may not be the person the identity provider means.
     #[error(
-        "An account with {email} already exists, and {domain} isn't one of this organization's verified domains, so it isn't linked: verify {domain} for the organization (laravel-organization's domains) and provision the user again."
+        "An account with {email} already exists, and its address isn't verified, so it isn't linked: once the account's owner verifies the address, provision the user again."
     )]
     #[status(409)]
     AccountExists {
         /// The account's email address.
         email: String,
-        /// Its domain.
-        domain: String,
     },
 
     /// The resource's version isn't the one the request's `If-Match` names.

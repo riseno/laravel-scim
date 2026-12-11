@@ -2,7 +2,7 @@
 //! members are users of the same organization, and adding or removing one is idempotent: the
 //! request says who's in the group, and the rows follow.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use laravel::db::{self, col};
 use laravel::http::{IntoResponse as _, NoContent, Request, Response, StatusCode, header};
@@ -309,17 +309,15 @@ async fn set_members<U: Provisionable>(
         .filter(ScimUser::id.is_in(&wanted))
         .get()
         .await?;
-    if let Some(unknown) = members.iter().find(|id| {
-        !users
-            .iter()
-            .any(|user| user.id.to_string().eq_ignore_ascii_case(id))
-    }) {
+    let found: HashSet<String> = users.iter().map(|user| user.id.to_string()).collect();
+    if let Some(unknown) = members.iter().find(|id| !found.contains(*id)) {
         return Err(Error::InvalidValue(format!(
             "No user with id `{unknown}` in this organization to make a member: provision the user first"
         ))
         .into());
     }
-    let current = group.member_ids().await?;
+    let current: HashSet<Uuid> = group.member_ids().await?.into_iter().collect();
+    let wanted: HashSet<Uuid> = wanted.into_iter().collect();
     let added: Vec<&ScimUser> = users
         .iter()
         .filter(|user| !current.contains(&user.id))

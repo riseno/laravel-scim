@@ -6,6 +6,8 @@
 //! list, its path-less `replace` whose keys are paths (`"name.givenName"`, an extension's
 //! `"urn:..:User:employeeNumber"`), and Okta's path-less `replace` that repeats the `id`.
 
+use std::collections::HashSet;
+
 use scim_v2::filter::{AttrExp, CompValue, CompareOp, PatchPath, ValFilter};
 use scim_v2::models::others::{OperationTarget, PatchOp, PatchOperation};
 use serde_json::{Map, Value};
@@ -197,7 +199,11 @@ fn whole(
         // Entra ID removes members by listing them, as `"path": "members", "value": [..]`.
         match (container.get_mut(name), value) {
             (Some(Value::Array(items)), Some(Value::Array(remove))) => {
-                items.retain(|item| !remove.iter().any(|gone| same_value(item, gone)));
+                let gone: HashSet<String> = remove.iter().filter_map(reference).collect();
+                items.retain(|item| match reference(item) {
+                    Some(key) => !gone.contains(&key),
+                    None => !remove.contains(item),
+                });
                 if items.is_empty() {
                     container.remove(name);
                 }
@@ -212,8 +218,13 @@ fn whole(
     match (container.get_mut(name), value) {
         (Some(Value::Object(existing)), Value::Object(new)) => existing.extend(new),
         (Some(Value::Array(existing)), new) if op == Op::Add => {
+            let mut known: HashSet<String> = existing.iter().filter_map(reference).collect();
             for item in into_items(new) {
-                if !existing.iter().any(|known| same_value(known, &item)) {
+                let duplicate = match reference(&item) {
+                    Some(key) => !known.insert(key),
+                    None => existing.contains(&item),
+                };
+                if !duplicate {
                     existing.push(item);
                 }
             }
@@ -233,13 +244,13 @@ fn into_items(value: Value) -> Vec<Value> {
     }
 }
 
-/// Whether two values of a multi-valued attribute are the same one: equal, or, for a reference
-/// such as a group's member, the same `value`.
-fn same_value(left: &Value, right: &Value) -> bool {
-    match (left.get("value"), right.get("value")) {
-        (Some(Value::String(left)), Some(Value::String(right))) => left.eq_ignore_ascii_case(right),
-        _ => left == right,
-    }
+/// What makes a value of a multi-valued attribute the same one as another, when it's a reference
+/// such as a group's member: its `value`, without case. Values without one are the same when
+/// they're equal.
+fn reference(item: &Value) -> Option<String> {
+    item.get("value")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
 }
 
 fn sub_attribute(

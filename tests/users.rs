@@ -15,8 +15,9 @@ use serde_json::json;
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rfc_user_is_created_read_and_replaced() {
     let cluster = cluster(1).await;
-    let (_, token) = cluster.tenant("acme").await;
+    let (acme, token) = cluster.tenant("acme").await;
     let scim = cluster.scim(0, &token);
+    verify_domain(&cluster, &acme, "example.com").await;
 
     // RFC 7644 §3.3's create, with an email so the account has one.
     let mut body = fixture("rfc7644/s3.3_user_create_request");
@@ -395,8 +396,9 @@ async fn bad_requests_get_scim_errors_that_say_what_to_do() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_enterprise_extension_and_custom_attributes_reach_the_account() {
     let cluster = cluster(1).await;
-    let (_, token) = cluster.tenant("acme").await;
+    let (acme, token) = cluster.tenant("acme").await;
     let scim = cluster.scim(0, &token);
+    verify_domain(&cluster, &acme, "example.com").await;
     let enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
     let custom = "urn:ietf:params:scim:schemas:extension:acme:2.0:User";
     let mut body = user_body("bjensen", "bjensen@example.com");
@@ -527,7 +529,8 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
             .run(async || {
                 laravel::model::create!(common::User {
                     name: "Existing",
-                    email: email.as_str()
+                    email: email.as_str(),
+                    email_verified_at: laravel::now().timestamp(),
                 })
                 .await
                 .unwrap()
@@ -536,7 +539,7 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
     }
     verify_domain(&cluster, &acme, "acme.com").await;
 
-    // On Acme's verified domain: linked, and verified.
+    // On Acme's verified domain: linked.
     let id = scim
         .create_user(user_body("dana@acme.com", "Dana@Acme.com"))
         .await;
@@ -544,14 +547,10 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
     assert!(dana.email_verified_at.is_some());
     assert_eq!(dana.name, "Test User");
 
-    // Elsewhere: a 409 that says to verify the domain, and the account is left alone.
-    let refused = scim
-        .post(
-            "/Users",
-            user_body("eve@elsewhere.com", "eve@elsewhere.com"),
-        )
+    // Elsewhere: the SCIM user has no account, and the existing one is left alone.
+    let eve = scim
+        .create_user(user_body("eve@elsewhere.com", "eve@elsewhere.com"))
         .await;
-    assert_scim_error(&refused, 409, Some("uniqueness"), "verify elsewhere.com");
     assert_eq!(
         user_with_email(&cluster, "eve@elsewhere.com")
             .await
@@ -559,23 +558,28 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
             .name,
         "Existing"
     );
-
-    // A new address on any domain makes a new account, which Acme may link again after a DELETE.
-    let id_two = scim
-        .create_user(user_body("sam@gmail.com", "sam@gmail.com"))
-        .await;
-    let sam = user_with_email(&cluster, "sam@gmail.com").await.unwrap();
+    let warned = warnings_about(&eve);
     assert!(
-        sam.email_verified_at.is_none(),
-        "Acme can't vouch for gmail.com"
+        warned
+            .iter()
+            .any(|line| line.contains("verifies the domain")),
+        "{warned:?}"
     );
+
+    // A new address on Acme's domain makes a new account, verified, which Acme links again after
+    // a DELETE.
+    let id_two = scim
+        .create_user(user_body("sam@acme.com", "sam@acme.com"))
+        .await;
+    let sam = user_with_email(&cluster, "sam@acme.com").await.unwrap();
+    assert!(sam.email_verified_at.is_some(), "Acme vouches for acme.com");
     scim.delete(&format!("/Users/{id_two}"))
         .await
         .assert_status(204);
-    scim.create_user(user_body("sam@gmail.com", "sam@gmail.com"))
+    scim.create_user(user_body("sam@acme.com", "sam@acme.com"))
         .await;
     assert_eq!(
-        user_with_email(&cluster, "sam@gmail.com").await.unwrap().id,
+        user_with_email(&cluster, "sam@acme.com").await.unwrap().id,
         sam.id
     );
 
@@ -610,10 +614,10 @@ async fn a_linked_account_takes_a_new_address_only_on_a_verified_domain_and_free
         ]))
     };
 
-    // Acme's identity provider made Eve's account off its verified domains, and can't give it the
-    // address of someone at another company, who would reset its password into Acme.
+    // Acme's identity provider can't give Eve's account the address of someone at another company,
+    // who would reset its password into Acme.
     let eve = scim
-        .create_user(user_body("eve@evil.test", "eve@evil.test"))
+        .create_user(user_body("eve@acme.test", "eve@acme.test"))
         .await;
     let response = scim
         .patch(&format!("/Users/{eve}"), change("ceo@bigcorp.test", "Ceo"))
@@ -624,7 +628,7 @@ async fn a_linked_account_takes_a_new_address_only_on_a_verified_domain_and_free
         "ceo@bigcorp.test",
         "the SCIM user is kept as sent"
     );
-    let account = user_with_email(&cluster, "eve@evil.test").await.unwrap();
+    let account = user_with_email(&cluster, "eve@acme.test").await.unwrap();
     assert_eq!(account.name, "Test Ceo", "the rest of the change applies");
     assert!(
         user_with_email(&cluster, "ceo@bigcorp.test")

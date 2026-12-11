@@ -1,6 +1,8 @@
 //! The Group resource (RFC 7643 §4.2): a `displayName`, an `externalId`, and `members`, which
 //! here are users, by their SCIM `id`.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value};
 
 use crate::Error;
@@ -41,6 +43,7 @@ impl GroupAttributes {
 
 fn member_ids(members: &[Value]) -> Result<Vec<String>, Error> {
     let mut ids: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for member in members {
         let id = member.get("value").and_then(Value::as_str).ok_or_else(|| {
             Error::InvalidValue(format!(
@@ -54,8 +57,9 @@ fn member_ids(members: &[Value]) -> Result<Vec<String>, Error> {
                 "The member `{id}` is a {kind}: a group's members are users here, as nested groups aren't supported"
             )));
         }
-        if !ids.iter().any(|known| known.eq_ignore_ascii_case(id)) {
-            ids.push(id.to_lowercase());
+        let id = id.to_lowercase();
+        if seen.insert(id.clone()) {
+            ids.push(id);
         }
     }
     Ok(ids)

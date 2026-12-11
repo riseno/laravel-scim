@@ -35,3 +35,10 @@ provisioning users and groups into laravel-organization's organizations.
   can't rename an account it made to someone else's address.
 - An owner alone in the organization stays its owner when deprovisioned, with a warning that names
   the SCIM user.
+- Security review: accounts are made only on the organization's verified domains; a user
+  elsewhere is stored with no account, answered the same whether or not an account has the
+  address, and gets one with the next update once the domain is verified. An existing account is
+  linked only once its owner verified its address (`AccountExists` says so). Addresses compare
+  exactly, accents included, on MySQL too. `email` and `email_verified_at` set in `scim_columns`
+  are ignored, so an application's own mapping can't bypass the address rules. A group's members
+  are read in time proportional to their number, and a `500` says nothing of its cause.

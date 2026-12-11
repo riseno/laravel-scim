@@ -13,7 +13,7 @@ use laravel_organization::{
 
 use crate::models::scim_group::ScimGroupMember;
 use crate::models::user::{
-    create, default_columns, find, find_by_email, has_column, text_column, update,
+    accounts_with, address_columns, create, default_columns, find, has_column, same_address, update,
 };
 use crate::{Error, Provisionable, ScimGroup, ScimUser};
 
@@ -59,8 +59,9 @@ pub(crate) async fn take_turn(organization_id: i64) -> laravel::Result<Organizat
 }
 
 /// Brings the local side in line with the SCIM user, whose state was `was_active` before this
-/// write: an active one has an account, with their attributes, and is a member; an inactive one
-/// isn't, and their account is deleted when the provider says so.
+/// write: an active one has an account, with their attributes, and is a member, once they [may
+/// have one](account); an inactive one isn't, and their account is deleted when the provider says
+/// so.
 pub(crate) async fn sync<U: Provisionable>(
     organization: &mut Organization,
     scim: &mut ScimUser,
@@ -85,7 +86,9 @@ pub(crate) async fn sync<U: Provisionable>(
             user
         }
         None => {
-            let key = account::<U>(organization, scim).await?;
+            let Some(key) = account::<U>(organization, scim).await? else {
+                return Ok(Access::Kept);
+            };
             scim.user_id = Some(key);
             find::<U>(key)
                 .await?
@@ -100,16 +103,17 @@ pub(crate) async fn sync<U: Provisionable>(
     })
 }
 
-/// The account a newly active SCIM user is: one with their email when this organization's SCIM
-/// linked it before, or the email is on one of its verified domains, else a new one. Another
-/// customer's identity provider can't bring someone else's account into its organization.
+/// The account a newly active SCIM user is, if they may have one yet: the account with their
+/// address when this organization's SCIM linked it before, or when the address is on one of its
+/// verified domains and the account's owner verified it, else a new one on those domains. Another
+/// customer's identity provider can't bring someone else's account into its organization, nor
+/// make one for an address it doesn't vouch for, nor learn whether one exists.
 async fn account<U: Provisionable>(
     organization: &Organization,
     scim: &ScimUser,
-) -> laravel::Result<i64> {
-    let email = scim.email().map(|email| email.to_lowercase());
-    let existing = match &email {
-        Some(email) if has_column::<U>("email") => find_by_email::<U>(email).await?,
+) -> laravel::Result<Option<i64>> {
+    let email = match scim.email() {
+        Some(email) if has_column::<U>("email") => email.to_lowercase(),
         None if has_column::<U>("email") => {
             return Err(Error::InvalidValue(format!(
                 "The user `{}` needs an email address for their account: send emails, or a userName that is one",
@@ -117,29 +121,42 @@ async fn account<U: Provisionable>(
             ))
             .into());
         }
-        _ => None,
+        _ => return make::<U>(organization, scim).await.map(Some),
     };
+    let accounts = accounts_with::<U>(&email).await?;
+    let existing = accounts.iter().find(|user| same_address(*user, &email));
+    let linked = match existing {
+        Some(user) => {
+            ScimAccount::scoped()
+                .filter(ScimAccount::user_id.eq(user.user_id()))
+                .exists()
+                .await?
+        }
+        None => false,
+    };
+    if !linked && !verified(organization, &email).await? {
+        tracing::warn!(
+            organization = organization.id,
+            scim_user = %scim.id,
+            "the identity provider provisioned a SCIM user whose email is outside the organization's verified domains, so they have no account until it verifies the domain"
+        );
+        return Ok(None);
+    }
     let Some(user) = existing else {
-        let key = write_columns::<U>(organization, scim, None).await?;
-        remember(key, true).await?;
-        return Ok(key);
+        if !accounts.is_empty() {
+            // As for an address off the domains, the answer doesn't say another account exists.
+            tracing::warn!(
+                organization = organization.id,
+                scim_user = %scim.id,
+                "the database's collation doesn't tell a SCIM user's email from another account's, so they have no account: change one of the addresses"
+            );
+            return Ok(None);
+        }
+        return make::<U>(organization, scim).await.map(Some);
     };
     let key = user.user_id();
-    let email = email.unwrap_or_default();
-    let domain = email
-        .rsplit_once('@')
-        .map(|(_, domain)| domain)
-        .unwrap_or_default();
-    let linked = ScimAccount::scoped()
-        .filter(ScimAccount::user_id.eq(key))
-        .exists()
-        .await?;
-    if !linked && !verified(organization, &email).await? {
-        return Err(Error::AccountExists {
-            email: email.clone(),
-            domain: domain.to_owned(),
-        }
-        .into());
+    if !linked && !user.email_verified() {
+        return Err(Error::AccountExists { email }.into());
     }
     if let Some(other) = ScimUser::scoped()
         .filter(ScimUser::user_id.eq(key) & ScimUser::id.ne(scim.id))
@@ -152,8 +169,18 @@ async fn account<U: Provisionable>(
         ))
         .into());
     }
-    write_columns::<U>(organization, scim, Some(&user)).await?;
+    write_columns::<U>(organization, scim, Some(user)).await?;
     remember(key, false).await?;
+    Ok(Some(key))
+}
+
+/// Makes the SCIM user's account; its key.
+async fn make<U: Provisionable>(
+    organization: &Organization,
+    scim: &ScimUser,
+) -> laravel::Result<i64> {
+    let key = write_columns::<U>(organization, scim, None).await?;
+    remember(key, true).await?;
     Ok(key)
 }
 
@@ -170,12 +197,9 @@ async fn write_columns<U: Provisionable>(
         Some(email) => verified(organization, email).await?,
         None => false,
     };
+    let columns = U::scim_columns(scim, default_columns::<U>(scim));
     let Some(user) = user else {
-        return create::<U>(U::scim_columns(
-            scim,
-            default_columns::<U>(scim, None, email, verified),
-        ))
-        .await;
+        return create::<U>(address_columns::<U>(columns, None, email, verified)).await;
     };
     if let Some(reason) = refused_address(user, email.as_deref(), verified).await? {
         tracing::warn!(
@@ -188,7 +212,7 @@ async fn write_columns<U: Provisionable>(
     }
     update::<U>(
         user.user_id(),
-        U::scim_columns(scim, default_columns(scim, Some(user), email, verified)),
+        address_columns(columns, Some(user), email, verified),
     )
     .await?;
     Ok(user.user_id())
@@ -207,14 +231,18 @@ async fn refused_address<U: Provisionable>(
     let Some(email) = email.filter(|_| has_column::<U>("email")) else {
         return Ok(None);
     };
-    if text_column(user, "email").is_some_and(|current| current.to_lowercase() == email) {
+    if same_address(user, email) {
         return Ok(None);
     }
     Ok(if !verified {
         Some(
             "the identity provider changed a SCIM user's email to one outside the organization's verified domains, so their account keeps its address: verify the domain for the organization",
         )
-    } else if find_by_email::<U>(email).await?.is_some() {
+    } else if accounts_with::<U>(email)
+        .await?
+        .iter()
+        .any(|other| other.user_id() != user.user_id())
+    {
         Some(
             "the identity provider changed a SCIM user's email to one another account has, so their account keeps its address: change the address of one of them",
         )

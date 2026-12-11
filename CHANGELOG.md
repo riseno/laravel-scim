@@ -1,0 +1,27 @@
+# Changelog
+
+## Unreleased
+
+The first version: a SCIM 2.0 server for Laravel Rust, on the scim_v2 crate's types and grammar,
+provisioning users and groups into laravel-organization's organizations.
+
+- The endpoints under `SCIM_PREFIX` (`/scim/v2`): `ServiceProviderConfig`, `ResourceTypes`,
+  `Schemas`, and `Users` and `Groups` with `GET`, `POST`, `PUT`, `PATCH` and `DELETE`; filters,
+  pages, sorting, `attributes` and `excludedAttributes`; ETags with `If-Match` and
+  `If-None-Match`; RFC 7644 error bodies with `scimType`, for the framework's errors too.
+- One token per organization (`ScimToken::issue`, `rotate`, `revoke`, `scim:token`), kept as its
+  SHA-256; `AuthenticateScim` makes the token's organization current, so the package's scoped
+  models never reach another's rows; rate limits per organization and for wrong tokens.
+- `Provisionable` for the application's user, with `scim_columns` for its own columns and the
+  enterprise extension. Existing accounts link only on the organization's verified domains, as in
+  laravel-workos; `active=false` and `DELETE` take users out of the organization, and
+  `delete_deprovisioned_users()` deletes the accounts SCIM made.
+- Groups stored as `ScimGroup`, mapped to roles with `group_role`, laravel-workos's vocabulary;
+  idempotent membership PATCHes.
+- Events: `UserProvisioned`, `UserUpdated`, `UserDeprovisioned`, `GroupCreated`, `GroupUpdated`,
+  `GroupDeleted`, `GroupMembershipChanged`, queueable, after commit.
+- Okta's and Entra ID's documented requests, with and without Entra ID's `aadOptscim062020`
+  flag: `"Replace"`, `"False"`, `members` removed by a value list, path-less replaces of paths,
+  `emails[type eq "work"].value` filters.
+- Writes for one organization take turns in the database, so it holds on any number of servers;
+  tested on two instances at once on SQLite, PostgreSQL 16 and MySQL 8.4.

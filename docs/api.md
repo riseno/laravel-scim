@@ -26,9 +26,9 @@ HTTP status.
 | `ScimToken` | `#[model]`, central: `id, organization_id, old_token_expires_at, last_provisioned_at, created_at, updated_at` | `scim_tokens`, unique per organization; keeps the token's SHA-256, and the replaced one's until `old_token_expires_at` |
 | | `ScimToken::issue(&organization) -> NewScimToken` | The organization's first token; `TokenExists` when it has one |
 | | `ScimToken::rotate(&organization) -> PendingRotation` | `.await` it: a new token in place of the old, which works for another hour; rotating again ends it |
-| `PendingRotation` | `.keep_old_for(length: impl Into<ExactDuration>)` | How long the old token works, as `10.minutes()`; zero stops it at once |
 | | `ScimToken::revoke(&organization) -> bool` | Delete it, and the old one; whether there was one |
 | | `ScimToken::of(&organization) -> Option<ScimToken>` | The token's dates, never its text |
+| `PendingRotation` | `.keep_old_for(length: impl Into<ExactDuration>)` | How long the old token works, as `10.minutes()`; zero stops it at once |
 | `NewScimToken` | `token, plain_text_token`; derefs to `ScimToken` | The token just issued, `scim_` and 48 letters and digits; `Debug` shows `[redacted]` |
 | `scim:token` | `laravel scim:token <slug> [--rotate [--keep-old-for=<length>] \| --revoke]` | The same from the console; prints the token once and the base URL; `--keep-old-for` takes `10m`, `2h`, `1d` or `0` |
 

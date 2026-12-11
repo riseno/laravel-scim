@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{assert_scim_error, cluster, fixture, user_with_email, with_ids};
+use common::{assert_scim_error, cluster, fixture, user_with_email, verify_domain, with_ids};
 use laravel_organization::prelude::*;
 use serde_json::json;
 
@@ -73,7 +73,12 @@ async fn entra_provisions_a_user_through_their_lifecycle() {
         .json();
     assert_eq!(by_external_id["totalResults"], 1);
 
-    // Update User [Multi-valued properties] and [Single-valued properties].
+    // Update User [Multi-valued properties] and [Single-valued properties]. The new addresses are
+    // on microsoft.com and test.microsoft.com, which the account takes as the organization
+    // verified them.
+    for domain in ["microsoft.com", "test.microsoft.com"] {
+        verify_domain(&cluster, &acme, domain).await;
+    }
     let path = format!("/Users/{id}");
     let updated = scim
         .patch(&path, fixture("entra/update_multi_valued"))

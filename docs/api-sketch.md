@@ -169,3 +169,7 @@ Dispatched in the request's transaction, so listeners run after commit; `Queueab
   with the user; a PATCH that changes nothing keeps the version.
 - **`UserUpdated.user_id` is an `Option`**: an inactive user whose account was deleted can still
   change.
+- **Rotation keeps the old token for an hour** (0.1.0 step 1, the owner's decision):
+  `ScimToken::rotate(&acme).keep_old_for(..)` and `--keep-old-for`, with zero for at once.
+- **A linked account's new address applies only on the verified domains, and only when it's
+  free** (0.1.0 step 1, as laravel-workos step 4c): otherwise the account keeps its address.

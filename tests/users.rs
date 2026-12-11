@@ -3,7 +3,10 @@
 
 mod common;
 
-use common::{assert_scim_error, cluster, fixture, patch_op, user_body, user_with_email};
+use common::{
+    assert_scim_error, cluster, fixture, patch_op, user_body, user_with_email, verify_domain,
+    warnings_about,
+};
 use laravel::http::Method;
 use laravel::testing::MakesHttpRequests as _;
 use laravel_organization::{HasOrganizations as _, Organization};
@@ -585,6 +588,118 @@ async fn existing_accounts_are_linked_only_on_verified_domains() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_linked_account_takes_a_new_address_only_on_a_verified_domain_and_free() {
+    let cluster = cluster(1).await;
+    let (acme, token) = cluster.tenant("acme").await;
+    let scim = cluster.scim(0, &token);
+    verify_domain(&cluster, &acme, "acme.test").await;
+    cluster
+        .run(async || {
+            laravel::model::create!(common::User {
+                name: "Taken",
+                email: "taken@acme.test"
+            })
+            .await
+            .unwrap()
+        })
+        .await;
+    let change = |email: &str, family: &str| {
+        patch_op(json!([
+            { "op": "replace", "path": "emails[type eq \"work\"].value", "value": email },
+            { "op": "replace", "path": "name.familyName", "value": family },
+        ]))
+    };
+
+    // Acme's identity provider made Eve's account off its verified domains, and can't give it the
+    // address of someone at another company, who would reset its password into Acme.
+    let eve = scim
+        .create_user(user_body("eve@evil.test", "eve@evil.test"))
+        .await;
+    let response = scim
+        .patch(&format!("/Users/{eve}"), change("ceo@bigcorp.test", "Ceo"))
+        .await;
+    response.assert_status(200);
+    assert_eq!(
+        response.json()["emails"][0]["value"],
+        "ceo@bigcorp.test",
+        "the SCIM user is kept as sent"
+    );
+    let account = user_with_email(&cluster, "eve@evil.test").await.unwrap();
+    assert_eq!(account.name, "Test Ceo", "the rest of the change applies");
+    assert!(
+        user_with_email(&cluster, "ceo@bigcorp.test")
+            .await
+            .is_none()
+    );
+    let warned = warnings_about(&eve);
+    assert!(
+        warned.iter().any(|line| line.contains("verify the domain")),
+        "{warned:?}"
+    );
+
+    // Dana's on Acme's domain, but the address she's given is another account's.
+    let dana = scim
+        .create_user(user_body("dana@acme.test", "dana@acme.test"))
+        .await;
+    scim.patch(
+        &format!("/Users/{dana}"),
+        change("taken@acme.test", "Jensen"),
+    )
+    .await
+    .assert_status(200);
+    let account = user_with_email(&cluster, "dana@acme.test").await.unwrap();
+    assert_eq!(account.name, "Test Jensen");
+    assert_eq!(
+        user_with_email(&cluster, "taken@acme.test")
+            .await
+            .unwrap()
+            .name,
+        "Taken"
+    );
+    let warned = warnings_about(&dana);
+    assert!(
+        warned.iter().any(|line| line.contains("another account")),
+        "{warned:?}"
+    );
+
+    // A free address on the verified domain applies, verified; and once Acme verifies
+    // bigcorp.test, Eve's next change takes the address she was sent.
+    scim.patch(
+        &format!("/Users/{dana}"),
+        change("dana.jensen@acme.test", "Jensen"),
+    )
+    .await
+    .assert_status(200);
+    let moved = user_with_email(&cluster, "dana.jensen@acme.test")
+        .await
+        .unwrap();
+    assert_eq!(moved.id, account.id);
+    assert!(moved.email_verified_at.is_some());
+    verify_domain(&cluster, &acme, "bigcorp.test").await;
+    scim.patch(
+        &format!("/Users/{eve}"),
+        patch_op(json!([{ "op": "replace", "path": "title", "value": "CEO" }])),
+    )
+    .await
+    .assert_status(200);
+    assert!(
+        user_with_email(&cluster, "ceo@bigcorp.test")
+            .await
+            .is_some()
+    );
+
+    // No address at all leaves the account's.
+    let sam = scim.create_user(user_body("sam", "sam@acme.test")).await;
+    scim.patch(
+        &format!("/Users/{sam}"),
+        patch_op(json!([{ "op": "remove", "path": "emails" }])),
+    )
+    .await
+    .assert_status(200);
+    assert!(user_with_email(&cluster, "sam@acme.test").await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deleting_accounts_deletes_only_those_scim_made_and_owners_hand_over() {
     let cluster =
         common::cluster_with(1, |_| common::provider().delete_deprovisioned_users()).await;
@@ -670,6 +785,32 @@ async fn an_owner_alone_in_the_organization_stays_its_owner() {
         ["UserProvisioned", "UserUpdated"],
         "the owner keeps access, so it isn't a deprovisioning"
     );
+    let warned = warnings_about(&owner);
+    assert!(
+        warned
+            .iter()
+            .any(|line| line.contains("they stay its owner: transfer ownership")),
+        "{warned:?}"
+    );
+
+    // Reactivated, then deleted: the SCIM user is gone, and the owner still owns Acme.
+    scim.patch(
+        &format!("/Users/{owner}"),
+        patch_op(json!([{ "op": "replace", "path": "active", "value": true }])),
+    )
+    .await
+    .assert_status(200);
+    scim.delete(&format!("/Users/{owner}"))
+        .await
+        .assert_status(204);
+    scim.get(&format!("/Users/{owner}"))
+        .await
+        .assert_status(404);
+    let organization: Organization = cluster
+        .run(async || Organization::find_or_fail(acme.id).await.unwrap())
+        .await;
+    assert_eq!(organization.owner_id, acme.owner_id);
+    assert_eq!(warnings_about(&owner).len(), 2, "warned again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -687,17 +828,4 @@ async fn a_failing_listener_doesnt_fail_the_provisioning() {
         ["UserProvisioned"],
         "the other listeners ran"
     );
-}
-
-/// Verifies `domain` for the organization, as its TXT record would.
-async fn verify_domain(cluster: &common::Cluster, organization: &Organization, domain: &str) {
-    let (organization, domain) = (organization.clone(), domain.to_owned());
-    cluster
-        .run(async || {
-            let dns = laravel_organization::dns::fake();
-            let mut added = organization.domains().add(&domain).await.unwrap();
-            dns.publish(added.txt_record());
-            assert!(added.verify().await.unwrap());
-        })
-        .await;
 }

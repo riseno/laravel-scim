@@ -12,7 +12,9 @@ use laravel_organization::{
 };
 
 use crate::models::scim_group::ScimGroupMember;
-use crate::models::user::{create, default_columns, find, find_by_email, has_column, update};
+use crate::models::user::{
+    create, default_columns, find, find_by_email, has_column, text_column, update,
+};
 use crate::{Error, Provisionable, ScimGroup, ScimUser};
 
 /// How the provider provisions, from its builder.
@@ -155,31 +157,70 @@ async fn account<U: Provisionable>(
     Ok(key)
 }
 
-/// Writes the SCIM user's columns to `user`'s row, or makes a row of them; the key.
+/// Writes the SCIM user's columns to `user`'s row, or makes a row of them; the key. An account
+/// keeps its address when the new one is [refused](refused_address), with a warning, and the rest
+/// of the change applies.
 async fn write_columns<U: Provisionable>(
     organization: &Organization,
     scim: &ScimUser,
     user: Option<&U>,
 ) -> laravel::Result<i64> {
-    let email = scim.email().unwrap_or_default();
-    let verified = verified(organization, &email).await?;
-    match user {
-        Some(user) => {
-            update::<U>(
-                user.user_id(),
-                U::scim_columns(scim, default_columns(scim, Some(user), verified)),
-            )
-            .await?;
-            Ok(user.user_id())
-        }
-        None => {
-            create::<U>(U::scim_columns(
-                scim,
-                default_columns::<U>(scim, None, verified),
-            ))
-            .await
-        }
+    let mut email = scim.email().map(|email| email.to_lowercase());
+    let verified = match &email {
+        Some(email) => verified(organization, email).await?,
+        None => false,
+    };
+    let Some(user) = user else {
+        return create::<U>(U::scim_columns(
+            scim,
+            default_columns::<U>(scim, None, email, verified),
+        ))
+        .await;
+    };
+    if let Some(reason) = refused_address(user, email.as_deref(), verified).await? {
+        tracing::warn!(
+            organization = organization.id,
+            user = user.user_id(),
+            scim_user = %scim.id,
+            "{reason}"
+        );
+        email = None;
     }
+    update::<U>(
+        user.user_id(),
+        U::scim_columns(scim, default_columns(scim, Some(user), email, verified)),
+    )
+    .await?;
+    Ok(user.user_id())
+}
+
+/// Why the account `user` doesn't take the SCIM user's new address `email`, if it doesn't: an
+/// address off the organization's verified domains, as one organization's identity provider could
+/// otherwise give an account it made someone else's, who, resetting its password, would land in
+/// that organization; or one another account has, which the database would refuse in every write
+/// about the user from now on.
+async fn refused_address<U: Provisionable>(
+    user: &U,
+    email: Option<&str>,
+    verified: bool,
+) -> laravel::Result<Option<&'static str>> {
+    let Some(email) = email.filter(|_| has_column::<U>("email")) else {
+        return Ok(None);
+    };
+    if text_column(user, "email").is_some_and(|current| current.to_lowercase() == email) {
+        return Ok(None);
+    }
+    Ok(if !verified {
+        Some(
+            "the identity provider changed a SCIM user's email to one outside the organization's verified domains, so their account keeps its address: verify the domain for the organization",
+        )
+    } else if find_by_email::<U>(email).await?.is_some() {
+        Some(
+            "the identity provider changed a SCIM user's email to one another account has, so their account keeps its address: change the address of one of them",
+        )
+    } else {
+        None
+    })
 }
 
 /// Whether the address is on one of the organization's verified domains: the domain itself,
@@ -248,6 +289,7 @@ async fn deprovision<U: Provisionable>(
             tracing::warn!(
                 organization = organization.id,
                 user = key,
+                scim_user = %scim.id,
                 "a SCIM user who owns the organization was deprovisioned, and nobody else is in it, so they stay its owner: transfer ownership, or trash the organization"
             );
             return Ok(None);

@@ -40,7 +40,9 @@ pub trait Provisionable: HasOrganizations {
     /// provider changes it. `columns` holds the defaults, each when the table has the column:
     ///
     /// - `email`: the primary address, else the work one, else the first, else a `userName` that
-    ///   is an address, in lower case;
+    ///   is an address, in lower case; left out, with a warning, when it would move an account
+    ///   already linked to an address off the organization's verified domains, or another
+    ///   account's;
     /// - `name`: the `displayName`, else the formatted name, else the given and family names,
     ///   else the `userName`;
     /// - `first_name` and `last_name`: the given and family names;
@@ -191,18 +193,17 @@ const DEFAULTS: [&str; 5] = [
     "email_verified_at",
 ];
 
-/// The default columns for a SCIM user, written to `existing`'s row or a new one; `verified` is
-/// whether their address is on the organization's verified domains, which the organization
-/// vouches for.
+/// The default columns for a SCIM user, written to `existing`'s row or a new one. `email` is the
+/// address to write, `None` to leave the account's; `verified` is whether it's on the
+/// organization's verified domains, which the organization vouches for.
 pub(crate) fn default_columns<U: Provisionable>(
     scim: &ScimUser,
     existing: Option<&U>,
+    email: Option<String>,
     verified: bool,
 ) -> Values {
     let mut values = Values::new();
-    let email = scim.email().map(|email| email.to_lowercase());
     for (column, value) in [
-        ("email", email.clone()),
         ("name", Some(scim.name())),
         ("first_name", scim.given_name()),
         ("last_name", scim.family_name()),
@@ -211,8 +212,12 @@ pub(crate) fn default_columns<U: Provisionable>(
             values = values.set(column, value);
         }
     }
+    let Some(email) = email else {
+        return values;
+    };
     if has_column::<U>("email_verified_at") {
-        let changed = existing.is_none_or(|user| text_column(user, "email") != email);
+        let changed =
+            existing.is_none_or(|user| text_column(user, "email").as_deref() != Some(&*email));
         if changed {
             values = values.set(
                 "email_verified_at",
@@ -221,6 +226,9 @@ pub(crate) fn default_columns<U: Provisionable>(
         } else if verified && existing.is_some_and(|user| !user.email_verified()) {
             values = values.set("email_verified_at", laravel::now().timestamp());
         }
+    }
+    if has_column::<U>("email") {
+        values = values.set("email", email);
     }
     values
 }

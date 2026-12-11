@@ -1,12 +1,15 @@
-//! Tokens: issued once, kept as a hash, rotated and revoked, by the API and `scim:token`, out of
-//! `Debug`; and what `AuthenticateScim` refuses: wrong tokens, suspended and trashed
-//! organizations, and more requests than the rate limit.
+//! Tokens: issued once, kept as a hash, rotated with the old one working until its deadline, and
+//! revoked, by the API and `scim:token`, out of `Debug`; and what `AuthenticateScim` refuses:
+//! wrong tokens, suspended and trashed organizations, and more requests than the rate limit.
 
 mod common;
+
+use std::time::Duration;
 
 use common::{assert_scim_error, cluster, cluster_with_env, provider, user_body};
 use laravel::db;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use laravel_scim::ScimToken;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -35,6 +38,7 @@ async fn tokens_are_issued_once_rotated_and_revoked() {
     assert_ne!(stored, first, "the table keeps a hash");
     assert!(!stored.contains(&first[5..]));
 
+    cluster.app().freeze_second();
     let rotated = cluster
         .run(async || ScimToken::rotate(&acme).await.unwrap())
         .await;
@@ -43,17 +47,18 @@ async fn tokens_are_issued_once_rotated_and_revoked() {
         debug.contains("[redacted]") && !debug.contains(&rotated.plain_text_token),
         "{debug}"
     );
-    assert_scim_error(
-        &cluster.scim(0, &first).get("/Users").await,
-        401,
-        None,
-        "revoked or wrong",
-    );
-    cluster
-        .scim(0, &rotated.plain_text_token)
-        .get("/Users")
-        .await
-        .assert_status(200);
+    // The old one works for another hour, beside the new one.
+    let in_an_hour = cluster
+        .run(async || laravel::now().timestamp() + 1.hour())
+        .await;
+    assert_eq!(rotated.old_token_expires_at, Some(in_an_hour));
+    for token in [&first, &rotated.plain_text_token] {
+        cluster
+            .scim(0, token)
+            .get("/Users")
+            .await
+            .assert_status(200);
+    }
 
     // A write records when the identity provider last provisioned.
     assert!(
@@ -81,26 +86,84 @@ async fn tokens_are_issued_once_rotated_and_revoked() {
             .is_some()
     );
 
+    // Zero stops the token it replaces at once, and the first with it.
+    let at_once = cluster
+        .run(async || {
+            ScimToken::rotate(&acme)
+                .keep_old_for(Duration::ZERO)
+                .await
+                .unwrap()
+        })
+        .await;
+    assert_eq!(at_once.old_token_expires_at, None);
+    for token in [&first, &rotated.plain_text_token] {
+        assert_scim_error(
+            &cluster.scim(0, token).get("/Users").await,
+            401,
+            None,
+            "revoked or wrong",
+        );
+    }
+    cluster
+        .scim(0, &at_once.plain_text_token)
+        .get("/Users")
+        .await
+        .assert_status(200);
+
+    // Revoking ends the token and the old one still working.
+    let overlapping = cluster
+        .run(async || ScimToken::rotate(&acme).await.unwrap())
+        .await;
     assert!(
         cluster
             .run(async || ScimToken::revoke(&acme).await.unwrap())
             .await
     );
-    assert_scim_error(
-        &cluster
-            .scim(0, &rotated.plain_text_token)
-            .get("/Users")
-            .await,
-        401,
-        None,
-        "revoked",
-    );
+    for token in [&at_once.plain_text_token, &overlapping.plain_text_token] {
+        assert_scim_error(
+            &cluster.scim(0, token).get("/Users").await,
+            401,
+            None,
+            "revoked",
+        );
+    }
     assert!(
         cluster
             .run(async || ScimToken::of(&acme).await.unwrap())
             .await
             .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotated_token_works_until_its_deadline() {
+    let cluster = cluster(1).await;
+    let (acme, old) = cluster.tenant("acme").await;
+    let app = cluster.app();
+    app.freeze_second();
+    let new = cluster
+        .run(async || {
+            ScimToken::rotate(&acme)
+                .keep_old_for(10.minutes())
+                .await
+                .unwrap()
+        })
+        .await;
+
+    app.travel(599.seconds());
+    cluster.scim(0, &old).get("/Users").await.assert_status(200);
+    app.travel(1.second());
+    assert_scim_error(
+        &cluster.scim(0, &old).get("/Users").await,
+        401,
+        None,
+        "revoked or wrong",
+    );
+    cluster
+        .scim(0, &new.plain_text_token)
+        .get("/Users")
+        .await
+        .assert_status(200);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -133,8 +196,28 @@ async fn the_command_issues_rotates_and_revokes() {
     app.command("scim:token acme").await.assert_failed();
     app.command("scim:token acme --rotate")
         .await
-        .assert_successful();
+        .assert_successful()
+        .assert_error_output_contains("The old token works until");
+    cluster
+        .scim(0, &token)
+        .get("/Users")
+        .await
+        .assert_status(200);
+    app.command("scim:token acme --rotate --keep-old-for=0")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The old token stopped working");
     assert_scim_error(&cluster.scim(0, &token).get("/Users").await, 401, None, "");
+    app.command("scim:token acme --rotate --keep-old-for=10m")
+        .await
+        .assert_successful();
+    app.command("scim:token acme --rotate --keep-old-for=soon")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("10m, 2h or 1d");
+    app.command("scim:token acme --keep-old-for=10m")
+        .await
+        .assert_failed();
     app.command("scim:token acme --revoke")
         .await
         .assert_successful()

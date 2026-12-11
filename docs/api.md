@@ -13,7 +13,7 @@ HTTP status.
 | | `.group_role(group, role)` | Members of the SCIM group named `group` (any case) get laravel-organization's `role`; the first mapping naming one of a user's groups decides, none gives `member`. With any mapping, groups decide roles; boot fails on an unknown role or `owner` |
 | | `.delete_deprovisioned_users()` | Deprovisioning also deletes the account, through the model, when this organization's SCIM made it and it's in no other organization |
 | `Provisionable` | `impl Provisionable for User {}` | The user as SCIM provisions it; needs laravel-organization's `HasOrganizations` |
-| | `fn scim_columns(user: &ScimUser, columns: Values) -> Values` | The columns written to the account on create and on each change; `columns` holds the defaults: `email`, `name`, `first_name`, `last_name`, `email_verified_at`, each when the table has it |
+| | `fn scim_columns(user: &ScimUser, columns: Values) -> Values` | The columns written to the account on create and on each change; `columns` holds the defaults: `email`, `name`, `first_name`, `last_name`, `email_verified_at`, each when the table has it. A linked account's new `email` is left out, with a warning, when it's off the organization's verified domains or another account's |
 | | `.scim_user() -> Option<ScimUser>` | The user's SCIM user in the current organization |
 | | `.scim_groups() -> Vec<ScimGroup>` | Their SCIM groups in the current organization |
 | `AuthenticateScim` | middleware | On every SCIM route: the bearer token's organization made current with `execute`; `401`, `403` suspended, `429` past `SCIM_RATE_LIMIT` or 30 wrong tokens a minute from one address |
@@ -23,13 +23,14 @@ HTTP status.
 
 | Item | Signature | Does |
 | --- | --- | --- |
-| `ScimToken` | `#[model]`, central: `id, organization_id, last_provisioned_at, created_at, updated_at` | `scim_tokens`, unique per organization; keeps the token's SHA-256 |
+| `ScimToken` | `#[model]`, central: `id, organization_id, old_token_expires_at, last_provisioned_at, created_at, updated_at` | `scim_tokens`, unique per organization; keeps the token's SHA-256, and the replaced one's until `old_token_expires_at` |
 | | `ScimToken::issue(&organization) -> NewScimToken` | The organization's first token; `TokenExists` when it has one |
-| | `ScimToken::rotate(&organization) -> NewScimToken` | A new token in place of the old, which stops at once |
-| | `ScimToken::revoke(&organization) -> bool` | Delete it; whether there was one |
+| | `ScimToken::rotate(&organization) -> PendingRotation` | `.await` it: a new token in place of the old, which works for another hour; rotating again ends it |
+| `PendingRotation` | `.keep_old_for(length: impl Into<ExactDuration>)` | How long the old token works, as `10.minutes()`; zero stops it at once |
+| | `ScimToken::revoke(&organization) -> bool` | Delete it, and the old one; whether there was one |
 | | `ScimToken::of(&organization) -> Option<ScimToken>` | The token's dates, never its text |
 | `NewScimToken` | `token, plain_text_token`; derefs to `ScimToken` | The token just issued, `scim_` and 48 letters and digits; `Debug` shows `[redacted]` |
-| `scim:token` | `laravel scim:token <slug> [--rotate \| --revoke]` | The same from the console; prints the token once and the base URL |
+| `scim:token` | `laravel scim:token <slug> [--rotate [--keep-old-for=<length>] \| --revoke]` | The same from the console; prints the token once and the base URL; `--keep-old-for` takes `10m`, `2h`, `1d` or `0` |
 
 ## Stored resources
 
@@ -127,7 +128,7 @@ default order is creation.
 
 | Table | Holds | Unique |
 | --- | --- | --- |
-| `scim_tokens` | Each organization's token hash, `last_provisioned_at` | `organization_id`, `token_hash` |
+| `scim_tokens` | Each organization's token hash, the replaced one's hash and deadline, `last_provisioned_at` | `organization_id`, `token_hash` |
 | `scim_users` | SCIM users, their attributes JSON and version | `(organization_id, user_name_key)`, `(organization_id, user_id)` |
 | `scim_groups` | SCIM groups and their version | `(organization_id, display_name_key)` |
 | `scim_group_members` | Who is in which group | `(scim_group_id, scim_user_id)` |

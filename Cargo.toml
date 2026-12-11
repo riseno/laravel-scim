@@ -28,6 +28,7 @@ hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+subtle = "2"
 thiserror = "2"
 tracing = "0.1"
 url = "2"
@@ -35,3 +36,5 @@ url = "2"
 [dev-dependencies]
 laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# The tests read the warnings logged; laravel-rust has it already.
+tracing-subscriber = "0.3"

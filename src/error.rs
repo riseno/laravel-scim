@@ -97,7 +97,7 @@ pub enum Error {
     /// An organization already has a token, so issuing another would leave the identity provider
     /// with a stale one.
     #[error(
-        "The organization `{0}` already has a SCIM token: rotate it with `ScimToken::rotate` or `laravel scim:token {0} --rotate`, which stops the old one."
+        "The organization `{0}` already has a SCIM token: rotate it with `ScimToken::rotate` or `laravel scim:token {0} --rotate`, and the old one works for another hour."
     )]
     #[status(409)]
     TokenExists(String),

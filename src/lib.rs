@@ -18,7 +18,7 @@ pub use crate::events::{
 pub use crate::http::AuthenticateScim;
 pub use crate::models::scim_group::ScimGroup;
 pub use crate::models::scim_user::ScimUser;
-pub use crate::models::token::{NewScimToken, ScimToken};
+pub use crate::models::token::{NewScimToken, PendingRotation, ScimToken};
 pub use crate::models::user::Provisionable;
 pub use crate::service_provider::ScimServiceProvider;
 /// The `scim_v2` crate, which this package is built on: its types appear in

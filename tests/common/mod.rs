@@ -8,6 +8,7 @@
 
 #![allow(dead_code, reason = "each test file uses some of these")]
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use laravel::auth::{Authenticatable, RememberToken};
@@ -412,6 +413,32 @@ pub fn configure(url: &str, provider: ScimServiceProvider<User>) -> ApplicationB
         })
 }
 
+/// Every warning logged in this test binary, as lines of text.
+static WARNINGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Warnings;
+
+impl std::io::Write for Warnings {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        WARNINGS.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The warnings logged so far that mention `text`, as a SCIM user's id: the tests of a binary
+/// share one log, as a process has one subscriber.
+pub fn warnings_about(text: &str) -> Vec<String> {
+    String::from_utf8_lossy(&WARNINGS.lock().unwrap())
+        .lines()
+        .filter(|line| line.contains(text))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// `n` instances on a new, migrated database, with the tests' provider.
 pub async fn cluster(n: usize) -> Cluster {
     cluster_with(n, |_| provider()).await
@@ -431,6 +458,15 @@ pub async fn cluster_with_env(
     provider: impl Fn(usize) -> ScimServiceProvider<User>,
     env: &[(&str, &str)],
 ) -> Cluster {
+    static LOG: std::sync::Once = std::sync::Once::new();
+    LOG.call_once(|| {
+        let warnings = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(|| Warnings)
+            .finish();
+        tracing::subscriber::set_global_default(warnings).expect("the only subscriber");
+    });
     let (url, database) = new_database();
     let apps: Vec<Application> = (0..n)
         .map(|i| {
@@ -456,4 +492,17 @@ pub async fn user_with_email(cluster: &Cluster, email: &str) -> Option<User> {
                 .expect("a query")
         })
         .await
+}
+
+/// Verifies `domain` for the organization, as its TXT record would.
+pub async fn verify_domain(cluster: &Cluster, organization: &Organization, domain: &str) {
+    let (organization, domain) = (organization.clone(), domain.to_owned());
+    cluster
+        .run(async || {
+            let dns = laravel_organization::dns::fake();
+            let mut added = organization.domains().add(&domain).await.unwrap();
+            dns.publish(added.txt_record());
+            assert!(added.verify().await.unwrap());
+        })
+        .await;
 }

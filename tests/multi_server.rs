@@ -1,12 +1,14 @@
 //! Several servers on one database, each request at the same moment on another: two membership
 //! PATCHes to one group both land, two PATCHes with one `If-Match` let exactly one through, two
-//! PATCHes of one user's attributes keep both, and two creates of one `userName` make one user.
+//! PATCHes of one user's attributes keep both, two creates of one `userName` make one user, two
+//! users given one address leave it to one account, and two token rotations keep both new tokens.
 
 mod common;
 
-use common::{Cluster, cluster, patch_op, user_body};
+use common::{Cluster, cluster, patch_op, user_body, user_with_email, verify_domain};
 use laravel::db::{self, col};
 use laravel::http::Method;
+use laravel_scim::ScimToken;
 use serde_json::{Value, json};
 
 const ROUNDS: usize = 10;
@@ -185,5 +187,92 @@ async fn two_creates_of_one_user_on_two_servers_make_one() {
             })
             .await;
         assert_eq!((scim_users, accounts), (1, 1), "round {round}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_users_given_one_address_on_two_servers_leave_it_to_one_account() {
+    let cluster = cluster(2).await;
+    let (acme, token) = cluster.tenant("acme").await;
+    verify_domain(&cluster, &acme, "acme.test").await;
+    let firsts = users(&cluster, &token, "first", ROUNDS).await;
+    let seconds = users(&cluster, &token, "second", ROUNDS).await;
+    let (first, second) = (cluster.scim(0, &token), cluster.scim(1, &token));
+
+    for round in 0..ROUNDS {
+        let address = format!("shared{round}@acme.test");
+        let change = patch_op(
+            json!([{ "op": "replace", "path": "emails[type eq \"work\"].value", "value": address }]),
+        );
+        let paths = [
+            format!("/Users/{}", firsts[round]),
+            format!("/Users/{}", seconds[round]),
+        ];
+        let (a, b) = tokio::join!(
+            first.patch(&paths[0], change.clone()),
+            second.patch(&paths[1], change),
+        );
+        a.assert_status(200);
+        b.assert_status(200);
+        let kept = [
+            user_with_email(&cluster, &format!("first{round}@acme.test")).await,
+            user_with_email(&cluster, &format!("second{round}@acme.test")).await,
+        ];
+        assert!(
+            user_with_email(&cluster, &address).await.is_some(),
+            "round {round}"
+        );
+        assert_eq!(
+            kept.iter().filter(|kept| kept.is_some()).count(),
+            1,
+            "round {round}: the other account keeps its address"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn two_rotations_on_two_servers_keep_both_new_tokens_until_a_revocation() {
+    let cluster = cluster(2).await;
+    let (acme, first) = cluster.tenant("acme").await;
+    let mut before = vec![first];
+
+    for round in 0..ROUNDS {
+        let (a, b) = tokio::join!(
+            cluster.on(0, async || ScimToken::rotate(&acme).await.unwrap()),
+            cluster.on(1, async || ScimToken::rotate(&acme).await.unwrap()),
+        );
+        // Each kept the token it replaced: one of the two, which works beside the other on either
+        // server, and the tokens before them work nowhere.
+        let tokens = [a.plain_text_token.clone(), b.plain_text_token.clone()];
+        for token in &tokens {
+            for server in 0..2 {
+                cluster
+                    .scim(server, token)
+                    .get("/Users")
+                    .await
+                    .assert_status(200);
+            }
+        }
+        for token in &before {
+            cluster
+                .scim(round % 2, token)
+                .get("/Users")
+                .await
+                .assert_status(401);
+        }
+        before = tokens.to_vec();
+    }
+
+    cluster
+        .on(1, async || ScimToken::revoke(&acme).await.unwrap())
+        .await;
+    for token in &before {
+        for server in 0..2 {
+            cluster
+                .scim(server, token)
+                .get("/Users")
+                .await
+                .assert_status(401);
+        }
     }
 }

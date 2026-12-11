@@ -25,3 +25,13 @@ provisioning users and groups into laravel-organization's organizations.
   `emails[type eq "work"].value` filters.
 - Writes for one organization take turns in the database, so it holds on any number of servers;
   tested on two instances at once on SQLite, PostgreSQL 16 and MySQL 8.4.
+- A rotated token's predecessor keeps working for an hour, so the identity provider doesn't fail
+  while the new one is pasted in: `ScimToken::rotate(&acme).keep_old_for(10.minutes())` changes
+  how long, and zero stops it at once, as does `scim:token --rotate --keep-old-for=0`; `revoke`
+  ends both. Only the old token's hash is kept, with its deadline, and checked in constant time.
+- A linked account takes a new address from its identity provider only on the organization's
+  verified domains, and only when no other account has it; otherwise it keeps its address, the
+  rest of the update applies, and a warning says why, so one organization's identity provider
+  can't rename an account it made to someone else's address.
+- An owner alone in the organization stays its owner when deprovisioned, with a warning that names
+  the SCIM user.

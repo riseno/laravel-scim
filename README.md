@@ -22,7 +22,7 @@ impl Provisionable for User {                    // an empty impl works: email, 
 # async fn example(acme: laravel_organization::Organization) -> laravel::Result<()> {
 // One token per organization, shown once: give it and https://app.example.com/scim/v2 to the IdP.
 let token = ScimToken::issue(&acme).await?;     // or `laravel scim:token acme`
-ScimToken::rotate(&acme).await?;                 // and ScimToken::revoke(&acme)
+ScimToken::rotate(&acme).await?;                 // the old one works an hour more; or revoke
 // The IdP now creates, updates, deactivates and deletes users and groups at /scim/v2/Users and
 // /scim/v2/Groups: an active user is a member of Acme, with the role their groups map to;
 // `active=false` or DELETE takes them out. Existing accounts link only on Acme's verified domains.
@@ -107,17 +107,25 @@ Entra ID's PATCH requests work with or without its `aadOptscim062020` flag: both
 
 ```rust,no_run
 # async fn example(acme: laravel_organization::Organization) -> laravel::Result<()> {
+use laravel::time::ToSpan;
 use laravel_scim::ScimToken;
 
 let token = ScimToken::issue(&acme).await?;    // TokenExists if Acme has one
 println!("{}", token.plain_text_token);        // "scim_..": only now, never again
-let token = ScimToken::rotate(&acme).await?;   // a new one; the old stops at once
-ScimToken::revoke(&acme).await?;               // the IdP's requests get a 401
-let issued = ScimToken::of(&acme).await?;      // created_at, last_provisioned_at
+let token = ScimToken::rotate(&acme).await?;   // a new one; the old one works another hour
+ScimToken::rotate(&acme).keep_old_for(10.minutes()).await?;   // 0.seconds() stops it at once
+ScimToken::revoke(&acme).await?;               // both stop: the IdP's requests get a 401
+let issued = ScimToken::of(&acme).await?;      // created_at, old_token_expires_at, ..
 # Ok(()) }
 ```
 
-`laravel scim:token acme [--rotate | --revoke]` does the same from the console.
+`laravel scim:token acme [--rotate [--keep-old-for=10m] | --revoke]` does the same from the
+console.
+
+- The hour after a rotation is for pasting the new token into the identity provider, which keeps
+  provisioning with the old one meanwhile. Rotating because a token leaked, stop the old one at
+  once: `keep_old_for(0.seconds())` or `--keep-old-for=0`.
+- Rotating again ends the oldest token at once; the one it replaces gets the overlap.
 
 ## Users and accounts
 
@@ -130,6 +138,11 @@ your `User`, which is a member of the token's organization while the SCIM user i
   verified laravel-organization domains, or this organization's SCIM linked or made it before, as
   laravel-workos decides. Otherwise `POST /Users` is a `409` that says to verify the domain, so one
   customer's identity provider can't take over another's user.
+- **Changing an address:** a linked account is updated through its link. A new address applies
+  only when it's on the organization's verified domains and no other account has it; otherwise
+  the account keeps its address, the rest of the update applies, and a warning says why. One
+  customer's identity provider can't give an account it made someone else's address, whose owner,
+  resetting its password, would land in that customer's organization.
 - **Columns:** `email`, `name`, `first_name` and `last_name`, when your table has them, and
   `email_verified_at` when the address is on a verified domain. Add your own:
 
@@ -170,7 +183,8 @@ laravel_scim::ScimServiceProvider::<User>::new().delete_deprovisioned_users();
   model, when this organization's SCIM made it and it belongs to no other organization; an account
   that existed before SCIM linked it is never deleted.
 - The organization's owner keeps it unless someone else is in it: a deprovisioned owner hands it
-  to the member with the highest role, as laravel-workos does, then leaves.
+  to the member with the highest role, as laravel-workos does, then leaves. An owner alone in it
+  stays its owner, and a warning says to transfer ownership or trash the organization.
 - A deactivated user is still returned by `GET`, as Entra ID requires; a deleted one is a `404`.
 
 ## Groups and roles
@@ -287,7 +301,10 @@ PostgreSQL and MySQL.
 ## Security
 
 - **Tokens** are 48 random letters and digits after `scim_`, kept as their SHA-256 and looked up
-  by it; `NewScimToken`'s `Debug` shows `[redacted]`, and no error or log line holds one.
+  by it, then compared in constant time; a rotated one's hash is kept with its deadline, never the
+  token. `NewScimToken`'s `Debug` shows `[redacted]`, and no error or log line holds one.
+- **Accounts** link only on the organization's verified domains, and take a new address only on
+  them, when no other account has it.
 - **Tenancy:** `AuthenticateScim` runs each request with the token's organization current, and
   every query of the package's tables goes through laravel-organization's scoping, whose guard
   refuses one that forgets the organization. Another organization's id is a `404`, in a URL, a
@@ -358,8 +375,8 @@ Check the users, members, roles and events on your side after each step.
 - **Groups' members are users**; nested groups are refused.
 - **Writes take turns per organization**: a first import of many users at once is as fast as one
   write after another, within the rate limit.
-- **Rotating a token stops the old one at once**, with no overlap: paste the new one into the
-  identity provider straight away, which retries what failed meanwhile.
+- **An account made off the organization's verified domains keeps its address** when the
+  identity provider changes it, until the domain is verified.
 - **Accounts are written by column**, so your model's events don't run for them.
 - **A user's `groups`** attribute isn't returned; identity providers read membership from
   `/Groups`.

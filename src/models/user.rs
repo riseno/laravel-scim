@@ -69,7 +69,8 @@ pub trait Provisionable: HasOrganizations {
     ///
     /// The writes go straight to the table, so they dispatch no model events: listen for
     /// [`UserProvisioned`](crate::UserProvisioned) and [`UserUpdated`](crate::UserUpdated)
-    /// instead.
+    /// instead. Leave `email` to the defaults: one set here isn't checked against the
+    /// organization's verified domains.
     fn scim_columns(user: &ScimUser, columns: Values) -> Values {
         let _ = user;
         columns

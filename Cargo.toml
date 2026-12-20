@@ -1,6 +1,6 @@
 [package]
 name = "laravel-scim"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 description = "A SCIM 2.0 server for Laravel Rust: Okta, Microsoft Entra ID, Google Workspace, OneLogin and JumpCloud provision users and groups into laravel-organization's organizations, each through its own token."
@@ -17,8 +17,8 @@ exclude = [".env*", "*.sqlite*"]
 features = ["laravel/database-sqlite"]
 
 [dependencies]
-laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database"] }
-laravel-organization = "0.2"
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database"] }
+laravel-organization = "0.3"
 # The SCIM messages: resources, the filter and PATCH-path grammars, lenient booleans, validation
 # by wire path, and RFC 7643's schema definitions.
 scim_v2 = "1"
@@ -33,7 +33,7 @@ tracing = "0.1"
 url = "2"
 
 [dev-dependencies]
-laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # The tests read the warnings logged; laravel-rust has it already.
 tracing-subscriber = "0.3"

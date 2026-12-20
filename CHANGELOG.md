@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+2026-12-20
+
+Laravel Rust 0.4.0 support. 0.1 is for Laravel Rust 0.3 and laravel-organization 0.2.
+
+- Builds on `laravel-rust =0.4.0` and `laravel-organization` 0.3. Forced changes: none; no code
+  changed and the public API is the same as 0.1.
+- The README installs from crates.io (it still named the git repository).
+- The package has no login of its own, so no remembered login signs in again, and no
+  `RequestGuard`.
+- `ScimToken::issue` and `rotate` write a token's row with `insert_or_ignore`, which on MySQL cuts
+  a string past its column and skips a row that breaks a foreign key (a Laravel Rust 0.4.0 bug).
+  Neither can happen with the values it writes: the hash is always 64 hex characters, and the
+  organization is one that was loaded.
+
 ## 0.1.0
 
 The first version: a SCIM 2.0 server for Laravel Rust, on the scim_v2 crate's types and grammar,

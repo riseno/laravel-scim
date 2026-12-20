@@ -46,13 +46,16 @@ pub async fn offboard(event: Event<laravel_scim::UserDeprovisioned>) { /* sign t
 
 ## Installation
 
-Requires Rust 1.99 or newer, `laravel-rust` 0.3.0 and `laravel-organization` 0.2, on SQLite,
-PostgreSQL or MySQL. It isn't on crates.io yet:
+Requires Rust 1.99 or newer, `laravel-rust` 0.4.0 and `laravel-organization` 0.3, on SQLite,
+PostgreSQL or MySQL:
 
 ```toml
 [dependencies]
-laravel-scim = { git = "https://github.com/riseno/laravel-scim" }
+laravel-scim = "0.2"
 ```
+
+This release is for Laravel Rust 0.4; laravel-scim 0.1 is for Laravel Rust 0.3 and
+laravel-organization 0.2.
 
 ## Setup
 

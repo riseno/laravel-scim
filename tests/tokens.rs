@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use common::{assert_scim_error, cluster, cluster_with_env, provider, user_body};
 use laravel::db;
+use laravel::http::Method;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel_scim::ScimToken;
@@ -324,4 +325,27 @@ async fn each_organization_has_its_rate_limit() {
         .get("/Users")
         .await
         .assert_status(200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wrong_tokens_from_one_ipv6_network_share_a_limit() {
+    use std::net::Ipv6Addr;
+
+    let cluster = cluster(1).await;
+    let wrong = |address: &str| {
+        cluster
+            .app()
+            .request(Method::GET, "/scim/v2/Users")
+            .token("scim_guess")
+            .header("accept", "application/scim+json")
+            .with_ip(address.parse::<Ipv6Addr>().unwrap())
+    };
+    // 30 addresses in one /64, one try each, then a 31st: all count against the network.
+    for host in 0..30 {
+        wrong(&format!("2001:db8:1:2::{host:x}"))
+            .await
+            .assert_status(401);
+    }
+    wrong("2001:db8:1:2:ffff::1").await.assert_status(429);
+    wrong("2001:db8:1:3::1").await.assert_status(401);
 }

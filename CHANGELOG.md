@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+2026-12-23
+
+Laravel Rust 0.5.0 support. 0.2 is for Laravel Rust 0.4 and laravel-organization 0.3.
+
+- Builds on `laravel-rust =0.5.0` and `laravel-organization` 0.5. No API change.
+- Behaviour change: wrong tokens are now counted per `request.ip_network()`, so every address in
+  an IPv6 `/64` shares the 30 a minute, as Laravel Rust 0.5's own login throttle does. IPv4 is
+  counted per address, as before. A client that rotates addresses inside its `/64` no longer
+  gets a fresh 30 each time. The warning it logs still names the address.
+- Laravel Rust 0.5 runs a write outside a transaction again if the connection drops. The package's
+  writes outside a transaction are the token's `insert_or_ignore` and `update` in `issue` and
+  `rotate`: `issue` repeated after its first run committed finds the row (`organization_id` is
+  unique) and returns `TokenExists`, and the caller can `rotate`; `rotate` repeated after its
+  first run committed moves the new token into the old slot, so the old token stops working
+  at once instead of at its deadline. Both need a connection that drops between the commit and
+  the answer.
+
 ## 0.2.0
 
 2026-12-20

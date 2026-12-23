@@ -36,7 +36,7 @@ impl Middleware for AuthenticateScim {
         let Some(organization) = organization else {
             // Counted only for wrong tokens: identity providers share addresses between their
             // customers, so one customer's stale token mustn't hold up another's.
-            let refusals = format!("laravel-scim:refused:{}", request.ip());
+            let refusals = format!("laravel-scim:refused:{}", request.ip_network());
             within(
                 rate_limit::attempt(&refusals, Limit::per_minute(REFUSALS_PER_MINUTE)).await?,
                 "with a wrong token",

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+2026-12-27
+
+Laravel Rust 0.7.0 support. 0.3 is for Laravel Rust 0.5 and laravel-organization 0.5.
+
+- Builds on `laravel-rust =0.7.0` and `laravel-organization` 0.6. No API or table change.
+
+### Upgrading
+
+Move your app to Laravel Rust 0.7, following its
+[upgrade guide](https://github.com/laravel/rust/blob/v0.7.0/docs/upgrade.md) for 0.6 and 0.7, and
+to laravel-organization 0.6.
+
 ## 0.3.0
 
 2026-12-23

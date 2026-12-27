@@ -46,16 +46,16 @@ pub async fn offboard(event: Event<laravel_scim::UserDeprovisioned>) { /* sign t
 
 ## Installation
 
-Requires Rust 1.99 or newer, `laravel-rust` 0.5.0 and `laravel-organization` 0.5, on SQLite,
+Requires Rust 1.99 or newer, `laravel-rust` 0.7.0 and `laravel-organization` 0.6, on SQLite,
 PostgreSQL or MySQL:
 
 ```toml
 [dependencies]
-laravel-scim = "0.3"
+laravel-scim = "0.4"
 ```
 
-This release is for Laravel Rust 0.5; laravel-scim 0.2 is for Laravel Rust 0.4 and
-laravel-organization 0.3, and 0.1 for Laravel Rust 0.3 and laravel-organization 0.2.
+This release is for Laravel Rust 0.7; laravel-scim 0.3 is for Laravel Rust 0.5 and
+laravel-organization 0.5, 0.2 for Laravel Rust 0.4 and laravel-organization 0.3, and 0.1 for Laravel Rust 0.3 and laravel-organization 0.2.
 
 ## Setup
 
